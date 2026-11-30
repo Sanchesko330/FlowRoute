@@ -71,7 +71,7 @@ object QwdttEngine {
                 "-mode", "socks",
                 "-socks", "127.0.0.1:$SOCKS_PORT",
             )
-            networkDnsArgument(context)?.let { command.add("-dns-fallback"); command.add(it) }
+            log("QWDTT DNS: переданы только проверенные серверы")
             mutableState.value = QwdttRuntimeState(QwdttStatus.STARTING, "Получение TURN и запуск канала", config.id)
             log("QWDTT: запуск резервного канала")
             val builder = ProcessBuilder(command).directory(context.filesDir).redirectErrorStream(true)
@@ -164,6 +164,22 @@ object QwdttEngine {
         }
     }
 
+    suspend fun isResponsive(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", SOCKS_PORT))
+            val connection = java.net.URI("https://cp.cloudflare.com/").toURL().openConnection(proxy) as java.net.HttpURLConnection
+            connection.connectTimeout = 7_000
+            connection.readTimeout = 7_000
+            try {
+                val code = connection.responseCode
+                runCatching { connection.inputStream.close() }
+                code in 200..499
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrDefault(false)
+    }
+
     fun stop() {
         generation++
         stopping = true
@@ -190,10 +206,4 @@ object QwdttEngine {
             lower.contains("wrap_auth_timeout") || lower.contains("все воркеры завершены")
     }
 
-    private fun networkDnsArgument(context: Context): String? {
-        val manager = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return null
-        val servers = manager.allNetworks.flatMap { manager.getLinkProperties(it)?.dnsServers.orEmpty() }
-            .mapNotNull { it.hostAddress?.substringBefore('%') }.distinct()
-        return servers.takeIf { it.isNotEmpty() }?.joinToString(",")
-    }
 }

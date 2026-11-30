@@ -45,6 +45,7 @@ class FlowRouteVpnService : VpnService() {
     private var healthJob: kotlinx.coroutines.Job? = null
     private var fallbackJob: kotlinx.coroutines.Job? = null
     private var recoveryChecks = 0
+    private var qwdttFailedChecks = 0
     private var nextFallbackAttemptAt = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -194,6 +195,19 @@ class FlowRouteVpnService : VpnService() {
             val state = store.state.value
             val now = System.currentTimeMillis()
             val group = state.activeGroup()
+            if (QwdttEngine.activeSocksPort != null) {
+                val (failures, responsive) = FailoverPolicy.nextState(qwdttFailedChecks, QwdttEngine.isResponsive())
+                qwdttFailedChecks = failures
+                if (!responsive) {
+                    log("QWDTT: канал не проходит проверку связи, перезапуск")
+                    qwdttFailedChecks = 0
+                    QwdttEngine.stop()
+                    nextFallbackAttemptAt = System.currentTimeMillis() + 5_000L
+                    restartCoreForFailover()
+                    delay(FailoverPolicy.FAILURE_CHECK_INTERVAL_MS)
+                    continue
+                }
+            } else qwdttFailedChecks = 0
             if (group?.qwdttOnly == true) {
                 if (QwdttEngine.activeSocksPort == null && now >= nextFallbackAttemptAt) requestFallback(group.id)
                 delay(FailoverPolicy.FAILURE_CHECK_INTERVAL_MS)
@@ -231,7 +245,8 @@ class FlowRouteVpnService : VpnService() {
                     recoveryChecks = 0
                 }
             }
-            delay(FailoverPolicy.checkInterval(store.state.value.activeServers()))
+            delay(if (QwdttEngine.activeSocksPort != null) FailoverPolicy.FAILURE_CHECK_INTERVAL_MS
+                else FailoverPolicy.checkInterval(store.state.value.activeServers()))
         }
     }
 

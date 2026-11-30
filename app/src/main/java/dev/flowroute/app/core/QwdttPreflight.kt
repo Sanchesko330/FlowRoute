@@ -26,36 +26,33 @@ object QwdttPreflight {
 
     suspend fun run(context: Context, log: (String) -> Unit): PreflightResult = withContext(Dispatchers.IO) {
         val networkDns = networkDns(context)
-        for ((argument, title, servers) in providers) {
-            val checks = checkServers(servers, "login.vk.ru")
-            if (checks.any { it.second }) {
-                log("QWDTT DNS: $title доступен (${checks.filter { it.second }.joinToString { it.first }})")
-                requireResolves(servers.first { checks.first { check -> check.first == it }.second }, "vk.com")
-                checkVkHttps()
-                return@withContext PreflightResult(argument, "$title · VK доступен")
-            }
-            log("QWDTT DNS: $title недоступен (${servers.joinToString()})")
+        for ((_, title, servers) in providers) {
+            val available = checkServers(servers, "login.vk.ru").filter { it.second }.map { it.first }
+            if (available.isNotEmpty()) {
+                val httpsError = runCatching { checkVkHttps() }.exceptionOrNull()
+                if (httpsError == null) {
+                    log("QWDTT DNS: $title доступен (${available.joinToString()})")
+                    return@withContext PreflightResult(QwdttDnsPolicy.argument(available), "$title · VK доступен")
+                }
+                log("QWDTT DNS: $title отвечает, но ${httpsError.message}")
+            } else log("QWDTT DNS: $title недоступен (${servers.joinToString()})")
         }
         if (networkDns.isNotEmpty()) {
-            val checks = checkServers(networkDns, "login.vk.ru")
-            if (checks.any { it.second }) {
-                val server = checks.first { it.second }.first
-                requireResolves(server, "vk.com")
-                checkVkHttps()
-                log("QWDTT DNS: используется DNS текущей сети $server")
-                return@withContext PreflightResult("custom:${networkDns.joinToString(",")}", "DNS сети · VK доступен")
-            }
-            log("QWDTT DNS: DNS текущей сети недоступен (${networkDns.joinToString()})")
+            val available = checkServers(networkDns, "login.vk.ru").filter { it.second }.map { it.first }
+            if (available.isNotEmpty()) {
+                val httpsError = runCatching { checkVkHttps() }.exceptionOrNull()
+                if (httpsError == null) {
+                    log("QWDTT DNS: используется DNS текущей сети ${available.joinToString()}")
+                    return@withContext PreflightResult(QwdttDnsPolicy.argument(available), "DNS сети · VK доступен")
+                }
+                log("QWDTT DNS: DNS сети отвечает, но ${httpsError.message}")
+            } else log("QWDTT DNS: DNS текущей сети недоступен (${networkDns.joinToString()})")
         }
-        error("Нет доступного DNS для VK; переключение на QWDTT отменено")
+        error("Нет DNS с корректным ответом для VK; переключение на QWDTT отменено")
     }
 
     private suspend fun checkServers(servers: List<String>, domain: String): List<Pair<String, Boolean>> = coroutineScope {
-        servers.distinct().map { server -> async { server to probeDns(server, domain, requireAnswer = false) } }.awaitAll()
-    }
-
-    private fun requireResolves(server: String, domain: String) {
-        if (!probeDns(server, domain, requireAnswer = true)) error("DNS $server не смог разрешить $domain")
+        servers.distinct().map { server -> async { server to probeDns(server, domain, requireAnswer = true) } }.awaitAll()
     }
 
     private fun checkVkHttps() {
