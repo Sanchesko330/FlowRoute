@@ -79,6 +79,8 @@ func classifyHashCheckError(err error) (string, string) {
 	}
 	text := strings.ToLower(err.Error())
 	switch {
+	case isVkAnonDisabledError(err):
+		return "auth", "VK отключил анонимный вход: нужен вход через аккаунт VK"
 	case strings.Contains(text, "captcha_required") || strings.Contains(text, "captcha_wait_required"):
 		return "captcha", "VK просит капчу"
 	case strings.Contains(text, "call not found") ||
@@ -170,18 +172,20 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:9000", "локальный адрес")
 	vkHash := flag.String("vk", "", "хеши VK-звонков (через запятую)")
 	peerAddr := flag.String("peer", "", "адрес:порт VPS сервера")
-	numW := flag.Int("n", 9, "количество воркеров")
+	numW := flag.Int("n", 32, "количество воркеров")
+	accountPerHash := flag.Int("account-per-hash", accountDefaultWorkersPerHash, "потоков на одну ссылку в режиме аккаунта VK (1-10; квота VK — 10)")
 	pingOnly := flag.Bool("ping-only", false, "запустить только замер задержки и выйти")
 
 	deviceID := flag.String("device-id", "unknown", "уникальный ID устройства")
 	connPassword := flag.String("password", "", "пароль подключения")
 	captchaMode := flag.String("captcha-mode", "auto", "режим обхода капчи (auto/wv/rjs)")
-	vkAuthMode := flag.String("vk-auth", "anonymous", "режим VK авторизации (account/anonymous)")
+	vkAuthMode := flag.String("vk-auth", "anonymous", "режим VK авторизации (account/anonymous/teams — VK Teams без ссылки на звонок)")
 	vkAnonPath := flag.String("vk-anon-path", "vkcalls", "анонимный путь VK TURN (vkcalls/legacy)")
 	vkCredsFile := flag.String("vk-creds-file", "", "файл с TURN кредами от аккаунта VK")
 	goDNS := flag.String("go-dns", "yandex", "DNS для VK (yandex/cloudflare/google, doh-yandex/doh-cloudflare/doh-google, custom:IP или doh:URL)")
 	dnsFallback := flag.String("dns-fallback", "", "DNS текущей сети (оператора/роутера) через запятую — запасной для -go-dns, основной для -go-dns operator")
 	obfsMode := flag.String("obfs", "audio", "режим обфускации (audio/video)")
+	teamsCache := flag.String("teams-cache", "", "файл кэша кредов VK Teams (только -vk-auth teams)")
 	checkHashes := flag.Bool("check-hashes", false, "проверить VK-хеши и выйти")
 	connMode := flag.String("mode", "vpn", "режим клиента (vpn|socks|rawtun)")
 	socksAddr := flag.String("socks", "127.0.0.1:1080", "локальный SOCKS5 (только -mode socks)")
@@ -221,6 +225,12 @@ func main() {
 	}
 
 	hashes := ParseHashes(*vkHash)
+	if activeVkAuthMode == vkAuthModeTeams {
+		setTeamsCacheFile(*teamsCache)
+		// Звонок клиент создаёт сам, переданные ссылки не используются.
+		*vkHash = teamsLinkPlaceholder
+		hashes = []string{teamsLinkPlaceholder}
+	}
 	if *checkHashes {
 		if len(hashes) == 0 {
 			log.Fatal("[CHECK] Нужен -vk со списком хешей")
@@ -267,16 +277,16 @@ func main() {
 	if *numW > maxWorkers {
 		*numW = maxWorkers
 	}
-	if getVkAuthMode() == "account" {
-		const accountMaxWorkers = 4
-		if *numW > accountMaxWorkers {
-			log.Printf("[КЛИЕНТ] Аккаунт VK: TURN-квота ~%d relay на сессию, потоков %d -> %d", accountMaxWorkers, *numW, accountMaxWorkers)
-			*numW = accountMaxWorkers
-		}
-		if *numW < 1 {
-			*numW = 1
-		}
-	} else {
+	groupSize := workersPerGroup
+	switch getVkAuthMode() {
+	case "account":
+		requested := *numW
+		*numW, groupSize = accountWorkerPlan(requested, *accountPerHash, len(hashes))
+		log.Printf("[КЛИЕНТ] Аккаунт VK: %d потоков на ссылку × %d ссылок (запрошено %d, запущу %d)", groupSize, len(hashes), requested, *numW)
+	case vkAuthModeTeams:
+		// Последняя группа может быть неполной: 32 означает 9+9+9+5, а не 27.
+		*numW = teamsWorkerPlan(*numW)
+	default:
 		if *numW < workersPerGroup {
 			*numW = workersPerGroup
 		}
@@ -377,7 +387,7 @@ func main() {
 		localPort = "9000"
 	}
 
-	numGroups := (*numW + workersPerGroup - 1) / workersPerGroup
+	numGroups := (*numW + groupSize - 1) / groupSize
 
 	wrapStatus := "OFF"
 	if len(wrapKey) == wrapKeyLen {
@@ -395,7 +405,7 @@ func main() {
 	log.Println("[КЛИЕНТ] ═══════════════════════════════════════")
 	log.Printf("[КЛИЕНТ] VK Creds: 2 stable app_id с циклическим fallback")
 	log.Printf("[КЛИЕНТ] TLS: Chrome 146 fingerprint")
-	log.Printf("[КЛИЕНТ] Воркеров: %d (групп: %d, по %d)", *numW, numGroups, workersPerGroup)
+	log.Printf("[КЛИЕНТ] Воркеров: %d (групп: %d, по %d)", *numW, numGroups, groupSize)
 	log.Printf("[КЛИЕНТ] Хешей: %d", len(hashes))
 	log.Printf("[КЛИЕНТ] Слушаю: %s | Пир: %s", *listen, *peerAddr)
 	log.Printf("[КЛИЕНТ] TURN-транспорт: %s", strings.ToUpper(tp.Transport))
@@ -545,17 +555,17 @@ func main() {
 			prevWaitReady = ch
 		}
 
-		startIdx := g * workersPerGroup
-		endIdx := startIdx + workersPerGroup
+		startIdx := g * groupSize
+		endIdx := startIdx + groupSize
 		if endIdx > *numW {
 			endIdx = *numW
 		}
-		groupSize := endIdx - startIdx
-		if groupSize <= 0 {
+		thisGroupSize := endIdx - startIdx
+		if thisGroupSize <= 0 {
 			continue
 		}
 
-		ids := make([]int, groupSize)
+		ids := make([]int, thisGroupSize)
 		for i := range ids {
 			ids[i] = workerIDCounter
 			workerIDCounter++

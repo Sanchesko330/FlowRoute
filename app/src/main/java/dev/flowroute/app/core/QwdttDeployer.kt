@@ -66,7 +66,7 @@ object QwdttDeployer {
             mutableState.value = QwdttDeployState(true, "Создание QWDTT-конфига")
             val password = createAdminPassword(request.host, adminToken, pin, request.vkHash)
             QwdttConfig(UUID.randomUUID().toString(), groupId, "QWDTT ${request.host}", request.host,
-                request.vkHash.trim(), 9, 9000, password).also {
+                request.vkHash.trim(), 32, 9000, password).also {
                 mutableState.value = QwdttDeployState(false, "Сервер установлен")
             }
         } catch (error: Throwable) {

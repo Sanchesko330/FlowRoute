@@ -27,7 +27,7 @@ func buildQwdttLink(name, srvIP, hashes, password string) string {
 	q.Set("name", name)
 	q.Set("peer", serverPeerAddress(srvIP))
 	q.Set("hashes", hashes)
-	q.Set("workers", "9")
+	q.Set("workers", "32")
 	q.Set("port", "9000")
 	q.Set("pass", password)
 	if token := serverDiag.Token(); token != "" {
@@ -74,7 +74,7 @@ func buildQwdttConf(name, srvIP, hashes, password string) []byte {
 		Name:           name,
 		Peer:           serverPeerAddress(srvIP),
 		VkHashes:       hashes,
-		WorkersPerHash: 9,
+		WorkersPerHash: 32,
 		ListenPort:     9000,
 		Password:       password,
 		DiagKey:        serverDiag.Token(),

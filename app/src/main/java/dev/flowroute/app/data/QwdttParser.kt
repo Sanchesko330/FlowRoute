@@ -27,7 +27,7 @@ object QwdttParser {
             name = uri.getQueryParameter("name")?.trim()?.ifBlank { null } ?: "QWDTT $peer",
             peer = peer,
             hashes = hashes,
-            workers = (uri.getQueryParameter("workers")?.toIntOrNull() ?: 9).coerceIn(1, 162),
+            workers = (uri.getQueryParameter("workers")?.toIntOrNull() ?: 32).coerceIn(1, 54),
             port = (uri.getQueryParameter("port")?.toIntOrNull() ?: 9000).also {
                 require(it in 1..65535) { "Некорректный порт QWDTT" }
             },
@@ -45,7 +45,7 @@ object QwdttParser {
         require(peer.isNotBlank() && hashes.isNotBlank() && password.isNotBlank()) { "Legacy-ссылка заполнена не полностью" }
         return QwdttConfig(
             id = UUID.randomUUID().toString(), groupId = groupId, name = "QWDTT $peer",
-            peer = peer, hashes = hashes, workers = 9,
+            peer = peer, hashes = hashes, workers = 32,
             port = port.toIntOrNull()?.also { require(it in 1..65535) } ?: 9000,
             password = password,
         )

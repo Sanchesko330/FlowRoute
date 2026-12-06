@@ -30,7 +30,7 @@ data class QwdttConfig(
     val name: String,
     val peer: String,
     val hashes: String,
-    val workers: Int = 9,
+    val workers: Int = 32,
     val port: Int = 9000,
     val password: String,
     val latencyMs: Int? = null,

@@ -16,3 +16,4 @@ qa/
 .kotlin/
 *.zip
 *.log
+.upstream-qwdtt/
