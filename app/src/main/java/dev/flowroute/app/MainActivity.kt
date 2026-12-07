@@ -317,11 +317,13 @@ private fun HomeScreen(
 @Composable
 private fun UpdateDialog(state: AppUpdateUiState, onInstall: () -> Unit, onDismiss: () -> Unit) {
     if (state.stage == UpdateStage.CHECKING) {
-        AlertDialog(onDismissRequest = {}, title = { Text("Обновления") }, text = {
+        AlertDialog(onDismissRequest = onDismiss, title = { Text("Обновления") }, text = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(24.dp)); Spacer(Modifier.width(16.dp)); Text("Проверяем GitHub Releases…")
             }
-        }, confirmButton = {})
+        }, confirmButton = {}, dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть") }
+        })
         return
     }
     val release = state.release ?: return

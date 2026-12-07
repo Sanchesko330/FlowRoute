@@ -32,6 +32,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableExternalIps = MutableStateFlow<Map<String, String>>(emptyMap())
     private val mutableRegionalBusy = MutableStateFlow(false)
     private val mutableUpdate = MutableStateFlow(AppUpdateUiState())
+    private var updateCheckJob: kotlinx.coroutines.Job? = null
     private var regionalPreloadStarted = false
     val busy = mutableBusy.asStateFlow(); val message = mutableMessage.asStateFlow()
     val checkingIps = mutableCheckingIps.asStateFlow(); val externalIps = mutableExternalIps.asStateFlow()
@@ -58,7 +59,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val preferences = getApplication<Application>().getSharedPreferences("updates", Application.MODE_PRIVATE)
         if (!manual && System.currentTimeMillis() - preferences.getLong("lastCheck", 0L) < 12 * 3_600_000L) return
         mutableUpdate.value = AppUpdateUiState(stage = UpdateStage.CHECKING)
-        viewModelScope.launch {
+        updateCheckJob = viewModelScope.launch {
             try {
                 val release = updateManager.check()
                 preferences.edit().putLong("lastCheck", System.currentTimeMillis()).apply()
@@ -69,6 +70,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pendingApk = null
                     mutableUpdate.value = AppUpdateUiState(stage = UpdateStage.AVAILABLE, release = release)
                 }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
             } catch (error: Throwable) {
                 mutableUpdate.value = AppUpdateUiState(error = error.message ?: "Не удалось проверить обновления")
                 if (manual) mutableMessage.value = mutableUpdate.value.error
@@ -105,7 +108,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissUpdate() {
-        if (mutableUpdate.value.stage !in setOf(UpdateStage.CHECKING, UpdateStage.DOWNLOADING)) mutableUpdate.value = AppUpdateUiState()
+        if (mutableUpdate.value.stage == UpdateStage.CHECKING) {
+            updateCheckJob?.cancel()
+            updateCheckJob = null
+        }
+        if (mutableUpdate.value.stage != UpdateStage.DOWNLOADING) mutableUpdate.value = AppUpdateUiState()
     }
 
     fun createGroup(name: String) {
