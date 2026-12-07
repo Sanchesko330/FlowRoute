@@ -142,8 +142,11 @@ class ConfigBuilderTest {
         val qwdtt = outbounds.single { it["tag"]?.jsonPrimitive?.content == ConfigBuilder.QWDDT_TAG }
         val socksServer = qwdtt.getValue("settings").jsonObject.getValue("servers").jsonArray.single().jsonObject
         assertEquals(49500, socksServer.getValue("port").jsonPrimitive.int)
-        assertTrue(socksServer.getValue("udp").jsonPrimitive.boolean)
+        assertEquals(false, socksServer.getValue("udp").jsonPrimitive.boolean)
         val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val quic = rules.single { it["port"]?.jsonPrimitive?.content == "443" && it["network"]?.jsonPrimitive?.content == "udp" }
+        assertEquals("block", quic.getValue("outboundTag").jsonPrimitive.content)
+        assertTrue(rules.indexOf(quic) < rules.lastIndex)
         assertEquals(ConfigBuilder.QWDDT_TAG, rules.last().getValue("outboundTag").jsonPrimitive.content)
         assertTrue(rules.any { it["outboundTag"]?.jsonPrimitive?.content == "proxy-a" && it["inboundTag"] != null })
     }
@@ -159,7 +162,8 @@ class ConfigBuilderTest {
             it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:example.com")) == true
         }.getValue("outboundTag").jsonPrimitive.content)
         val blocked = rules.single {
-            it["domain"]?.jsonArray?.contains(JsonPrimitive("ext:geosite-ru-only.dat:ru-blocked")) == true
+            it["domain"]?.jsonArray?.contains(JsonPrimitive("ext:geosite-ru-only.dat:ru-blocked")) == true &&
+                it["outboundTag"]?.jsonPrimitive?.content == ConfigBuilder.QWDDT_TAG
         }
         assertEquals(ConfigBuilder.QWDDT_TAG, blocked.getValue("outboundTag").jsonPrimitive.content)
         assertTrue(blocked.getValue("domain").jsonArray.contains(JsonPrimitive("domain:googlevideo.com")))
@@ -245,7 +249,8 @@ class ConfigBuilderTest {
         val rules = ConfigBuilder.build(state, 1, qwdttPort = 49500)
             .getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
         assertEquals(ConfigBuilder.QWDDT_TAG, rules.single {
-            it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:example.com")) == true
+            it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:example.com")) == true &&
+                it["outboundTag"]?.jsonPrimitive?.content == ConfigBuilder.QWDDT_TAG
         }.getValue("outboundTag").jsonPrimitive.content)
     }
 
@@ -268,6 +273,32 @@ class ConfigBuilderTest {
         assertEquals("proxy-a", rules.single {
             it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:example.com")) == true
         }.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `qwdtt blocked profile rejects YouTube QUIC before proxying TCP`() {
+        val state = testState(servers = listOf(server("a")), settings = AppSettings(qwdttRegionProfile = RegionRouteProfile.BLOCKED_VPN))
+        val rules = ConfigBuilder.build(state, 1, assetPath = "/data/geodata", qwdttPort = 49500)
+            .getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val quic = rules.single {
+            it["port"]?.jsonPrimitive?.content == "443" && it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:googlevideo.com")) == true
+        }
+        val proxy = rules.single {
+            it["outboundTag"]?.jsonPrimitive?.content == ConfigBuilder.QWDDT_TAG && it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:googlevideo.com")) == true
+        }
+        assertEquals("block", quic.getValue("outboundTag").jsonPrimitive.content)
+        assertTrue(rules.indexOf(quic) < rules.indexOf(proxy))
+    }
+
+    @Test
+    fun `qwdtt direct custom route keeps QUIC direct`() {
+        val direct = RouteRule("r", "Direct", listOf("domain:youtube.com"), action = RouteAction.DIRECT)
+        val state = testState(servers = listOf(server("a")), routes = listOf(direct))
+        val rules = ConfigBuilder.build(state, 1, qwdttPort = 49500)
+            .getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val youtube = rules.single { it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:youtube.com")) == true }
+        assertEquals("direct", youtube.getValue("outboundTag").jsonPrimitive.content)
+        assertTrue(rules.none { it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:youtube.com")) == true && it["outboundTag"]?.jsonPrimitive?.content == "block" })
     }
 
     @Test(expected = IllegalArgumentException::class)

@@ -31,6 +31,11 @@ object ConfigBuilder {
                 val fixedServer = item.serverId?.let { id -> enabled.firstOrNull { it.id == id } }
                 if (!fallback && item.action == RouteAction.SERVER && fixedServer == null) return@forEach
                 val useBalance = item.action == RouteAction.BALANCE && !fallback
+                val domains = if (item.isIpRule) null else item.values
+                val ips = if (item.isIpRule) item.values else null
+                if (fallback && item.action != RouteAction.DIRECT && item.action != RouteAction.BLOCK) {
+                    add(rule(outbound = "block", domains = domains, ip = ips, port = "443", network = "udp"))
+                }
                 add(rule(
                     outbound = when {
                         item.action == RouteAction.DIRECT -> "direct"
@@ -40,26 +45,33 @@ object ConfigBuilder {
                         else -> null
                     },
                     balancer = if (useBalance) balancerTags[item.groupId] ?: BALANCER_TAG else null,
-                    domains = if (item.isIpRule) null else item.values,
-                    ip = if (item.isIpRule) item.values else null,
+                    domains = domains,
+                    ip = ips,
                 ))
             }
             when (routeProfile) {
                 RegionRouteProfile.BLOCKED_VPN -> {
+                    val blockedDomains = listOf("ext:geosite-ru-only.dat:ru-blocked") + TELEGRAM_DOMAINS + YOUTUBE_DOMAINS
+                    val blockedIps = listOf("ext:geoip-ru-only.dat:ru-blocked", "ext:geoip-ru-only.dat:re-filter")
+                    if (fallback) {
+                        add(rule(outbound = "block", domains = blockedDomains, port = "443", network = "udp"))
+                        add(rule(outbound = "block", ip = blockedIps, port = "443", network = "udp"))
+                    }
                     add(rule(outbound = if (fallback) QWDDT_TAG else null,
-                        balancer = if (fallback) null else BALANCER_TAG,
-                        domains = listOf("ext:geosite-ru-only.dat:ru-blocked") + TELEGRAM_DOMAINS + YOUTUBE_DOMAINS))
+                        balancer = if (fallback) null else BALANCER_TAG, domains = blockedDomains))
                     add(rule(outbound = if (fallback) QWDDT_TAG else null,
-                        balancer = if (fallback) null else BALANCER_TAG,
-                        ip = listOf("ext:geoip-ru-only.dat:ru-blocked", "ext:geoip-ru-only.dat:re-filter")))
+                        balancer = if (fallback) null else BALANCER_TAG, ip = blockedIps))
                 }
                 RegionRouteProfile.RU_DIRECT -> {
                     add(rule(outbound = "direct", domains = RUSSIAN_DOMAINS))
                     add(rule(outbound = "direct", ip = listOf("ext:geoip-ru-only.dat:ru-whitelist")))
                 }
                 RegionRouteProfile.WHITELIST_DIRECT -> add(rule(outbound = "direct", domains = WhitelistPreset.domains))
-                RegionRouteProfile.WHITELIST_VPN -> add(rule(outbound = if (fallback) QWDDT_TAG else null,
-                    balancer = if (fallback) null else BALANCER_TAG, domains = WhitelistPreset.domains))
+                RegionRouteProfile.WHITELIST_VPN -> {
+                    if (fallback) add(rule(outbound = "block", domains = WhitelistPreset.domains, port = "443", network = "udp"))
+                    add(rule(outbound = if (fallback) QWDDT_TAG else null,
+                        balancer = if (fallback) null else BALANCER_TAG, domains = WhitelistPreset.domains))
+                }
                 RegionRouteProfile.ALL_VPN, RegionRouteProfile.ALL_DIRECT -> Unit
             }
             if (state.settings.stickySessions && !fallback && routeProfile !in setOf(RegionRouteProfile.BLOCKED_VPN, RegionRouteProfile.WHITELIST_VPN, RegionRouteProfile.ALL_DIRECT)) {
@@ -69,8 +81,11 @@ object ConfigBuilder {
                 }
             }
             if (routeProfile in setOf(RegionRouteProfile.BLOCKED_VPN, RegionRouteProfile.WHITELIST_VPN, RegionRouteProfile.ALL_DIRECT)) add(rule(outbound = "direct", network = "tcp,udp"))
-            else add(rule(outbound = if (fallback) QWDDT_TAG else null,
-                balancer = if (fallback) null else BALANCER_TAG, network = "tcp,udp"))
+            else {
+                if (fallback) add(rule(outbound = "block", port = "443", network = "udp"))
+                add(rule(outbound = if (fallback) QWDDT_TAG else null,
+                    balancer = if (fallback) null else BALANCER_TAG, network = "tcp,udp"))
+            }
         }
         val probeInbounds = enabled.mapIndexed { index, server -> buildJsonObject {
             put("tag", server.probeTag); put("protocol", "http"); put("listen", "127.0.0.1"); put("port", PROBE_PORT_BASE + index)
@@ -81,7 +96,8 @@ object ConfigBuilder {
             put("settings", buildJsonObject { put("servers", buildJsonArray {
                 add(buildJsonObject {
                     put("address", "127.0.0.1"); put("port", qwdttPort)
-                    put("udp", true)
+                    // Встроенный QWDTT SOCKS5 передаёт только TCP CONNECT.
+                    put("udp", false)
                 })
             }) })
         })
