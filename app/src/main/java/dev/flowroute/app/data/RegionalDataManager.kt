@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 object RegionalDataManager {
     private const val GEOSITE_URL = "https://github.com/runetfreedom/russia-blocked-geosite/releases/latest/download/geosite-ru-only.dat"
     private const val GEOIP_URL = "https://github.com/runetfreedom/russia-blocked-geoip/releases/latest/download/geoip-ru-only.dat"
+    private const val FULL_GEOIP_URL = "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
     private val downloadMutex = Mutex()
 
     fun assetDir(context: Context): File = File(context.filesDir, "geodata")
@@ -21,6 +22,8 @@ object RegionalDataManager {
     fun isReady(context: Context): Boolean = listOf("geosite-ru-only.dat", "geoip-ru-only.dat").all {
         File(assetDir(context), it).length() > 100_000
     }
+
+    fun isGeoIpReady(context: Context): Boolean = File(assetDir(context), "geoip.dat").length() > 100_000
 
     suspend fun ensure(context: Context, force: Boolean = false): Long = withContext(Dispatchers.IO) {
         downloadMutex.withLock {
@@ -31,6 +34,16 @@ object RegionalDataManager {
                 val geoip = async { download(GEOIP_URL, File(directory, "geoip-ru-only.dat")) }
                 geosite.await(); geoip.await()
             }
+            System.currentTimeMillis()
+        }
+    }
+
+    suspend fun ensureGeoIp(context: Context, force: Boolean = false): Long = withContext(Dispatchers.IO) {
+        downloadMutex.withLock {
+            val target = File(assetDir(context), "geoip.dat")
+            if (!force && isGeoIpReady(context)) return@withLock target.lastModified()
+            assetDir(context).mkdirs()
+            download(FULL_GEOIP_URL, target)
             System.currentTimeMillis()
         }
     }

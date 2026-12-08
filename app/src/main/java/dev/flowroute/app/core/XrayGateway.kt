@@ -5,6 +5,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Process
 import dev.flowroute.app.data.activeServers
+import dev.flowroute.app.data.probeServers
 import java.net.InetSocketAddress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -116,7 +117,7 @@ object XrayGateway {
     }
 
     suspend fun queryActiveLatencies(state: dev.flowroute.app.data.AppState): List<Int> = withContext(Dispatchers.IO) {
-        val enabled = state.activeServers().filter { it.enabled }
+        val enabled = state.probeServers()
         coroutineScope {
             enabled.mapIndexed { index, _ -> async {
                 runCatching {
@@ -135,7 +136,7 @@ object XrayGateway {
     }
 
     suspend fun queryExternalIps(state: dev.flowroute.app.data.AppState): Map<String, String> = withContext(Dispatchers.IO) {
-        val enabled = state.activeServers().filter { it.enabled }
+        val enabled = state.probeServers()
         coroutineScope {
             enabled.mapIndexed { index, server -> async {
                 server.id to runCatching {

@@ -157,11 +157,12 @@ fun FlowRouteAppContent(
             label = "screen",
         ) { page ->
             when (page) {
-                0 -> HomeScreen(state, status, traffic, viewModel, onToggleVpn, onExportConfiguration, onImportConfiguration)
+                0 -> HomeScreen(state, status, traffic, viewModel, onToggleVpn, onExportConfiguration, onImportConfiguration, onOpenHelp = { tab = 5 })
                 1 -> GroupsScreen(state, viewModel)
                 2 -> RoutesScreen(state, viewModel)
                 3 -> AppsScreen(state, viewModel)
-                else -> DiagnosticsScreen(state, status, viewModel)
+                4 -> DiagnosticsScreen(state, status, viewModel)
+                else -> HelpScreen(onBack = { tab = 0 })
             }
         }
     }
@@ -177,6 +178,7 @@ private fun HomeScreen(
     onToggleVpn: () -> Unit,
     onExportConfiguration: () -> Unit,
     onImportConfiguration: () -> Unit,
+    onOpenHelp: () -> Unit,
 ) {
     val active = state.activeServers().count { it.enabled }
     val activeGroup = state.activeGroup()
@@ -258,10 +260,50 @@ private fun HomeScreen(
                             label = { Text("Стратегия") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
                             modifier = Modifier.menuAnchor().fillMaxWidth())
                         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                            BalanceStrategy.entries.forEach { strategy -> DropdownMenuItem(text = { Text(strategy.title) }, onClick = {
-                                viewModel.updateSettings { it.copy(strategy = strategy) }; expanded = false
+                            BalanceStrategy.entries.filterNot { it == BalanceStrategy.CHAIN }.forEach { strategy -> DropdownMenuItem(text = { Text(strategy.title) }, onClick = {
+                                viewModel.updateSettings {
+                                    it.copy(
+                                        strategy = strategy,
+                                        manualServerId = if (strategy == BalanceStrategy.MANUAL && it.manualServerId == null) {
+                                            state.activeServers().firstOrNull { server -> server.enabled }?.id
+                                        } else it.manualServerId,
+                                    ).let { updated ->
+                                        if (strategy == BalanceStrategy.CHAIN) ChainPoolPolicy.resolve(updated, state.activeServers()) else updated
+                                    }
+                                }
+                                expanded = false
                             }) }
                         }
+                    }
+                    if (state.settings.strategy in setOf(BalanceStrategy.MANUAL, BalanceStrategy.CHAIN)) {
+                        val chainMode = state.settings.strategy == BalanceStrategy.CHAIN
+                        val servers = state.activeServers().filter { it.enabled }
+                        val selectedId = if (chainMode) state.settings.chainExitId else state.settings.manualServerId
+                        var manualExpanded by remember { mutableStateOf(false) }
+                        ExposedDropdownMenuBox(expanded = manualExpanded, onExpandedChange = { manualExpanded = it }) {
+                            OutlinedTextField(
+                                value = servers.firstOrNull { it.id == selectedId }?.name ?: "Выберите сервер",
+                                onValueChange = {}, readOnly = true, label = { Text("Выходной сервер") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(manualExpanded) },
+                                modifier = Modifier.menuAnchor().fillMaxWidth(),
+                            )
+                            ExposedDropdownMenu(expanded = manualExpanded, onDismissRequest = { manualExpanded = false }) {
+                                servers.forEach { server -> DropdownMenuItem(text = { Text(server.name) }, onClick = {
+                                    viewModel.updateSettings { settings ->
+                                        val updated = if (chainMode) settings.copy(chainExitId = server.id) else settings.copy(manualServerId = server.id)
+                                        if (chainMode) ChainPoolPolicy.resolve(updated, servers) else updated
+                                    }
+                                    manualExpanded = false
+                                }) }
+                            }
+                        }
+                        Text(
+                            if (chainMode) "До 6 случайных входов передают трафик в фиксированный выход. Часть входов периодически меняется; Sticky отключён."
+                            else "Основной трафик идёт только через выбранный сервер",
+                            color = SecondaryText, style = MaterialTheme.typography.labelSmall,
+                        )
+                        if (chainMode && servers.size < 2) Text("Добавьте ещё один сервер для входа", color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelSmall)
                     }
                     SettingSwitch("Автоматический обход сбоев", "Исключать VLESS и включать резерв QWDTT", state.settings.autoFailover) { enabled ->
                         viewModel.updateSettings { it.copy(autoFailover = enabled) }
@@ -301,6 +343,11 @@ private fun HomeScreen(
                         }
                     }
                     Text("Файл содержит серверы, подписки, пароли QWDTT и настройки. Храните его в защищённом месте.", color = SecondaryText, style = MaterialTheme.typography.labelSmall)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+                    OutlinedButton(onClick = onOpenHelp, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.MenuBook, null); Spacer(Modifier.width(8.dp)); Text("Справка и режимы подключения")
+                    }
+                    Text("Балансировка, VLESS, QWDTT и маршрутизация", color = SecondaryText, style = MaterialTheme.typography.labelSmall)
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
                     OutlinedButton(onClick = { viewModel.checkUpdates() }, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Rounded.SystemUpdate, null); Spacer(Modifier.width(8.dp)); Text("Проверить обновления")

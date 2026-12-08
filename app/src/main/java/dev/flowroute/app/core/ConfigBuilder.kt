@@ -11,26 +11,97 @@ object ConfigBuilder {
         assetPath: String? = null,
         qwdttPort: Int? = null,
     ): JsonObject {
-        val enabled = state.activeServers().filter { it.enabled }
+        // Diagnostic inbounds and XrayGateway use the same stable, cross-group order.
+        val enabled = state.probeServers()
+        val activeEnabled = state.activeServers().filter { it.enabled }.sortedBy { it.id }
         val qwdttOnly = state.activeGroup()?.qwdttOnly == true
         val fallback = qwdttPort != null
         val routeProfile = if (fallback) state.settings.qwdttRegionProfile else state.settings.regionProfile
-        require(enabled.isNotEmpty() || (qwdttOnly && fallback) || (!fallback && routeProfile == RegionRouteProfile.ALL_DIRECT)) {
+        require(activeEnabled.isNotEmpty() || (qwdttOnly && fallback) || (!fallback && routeProfile == RegionRouteProfile.ALL_DIRECT)) {
             "Включите VLESS-сервер, настройте QWDTT или выберите режим «Всё напрямую»"
         }
-        val healthy = enabled.filter { !state.settings.autoFailover || it.available != false }
-        val active = healthy.ifEmpty { enabled }
-        val tagged = enabled.map { server -> JsonObject(server.outbound.toMutableMap().apply { put("tag", JsonPrimitive(server.tag)) }) }
-        val balancerTags = mutableMapOf<String?, String>(null to BALANCER_TAG)
-        state.groups.forEach { balancerTags[it.id] = "$GROUP_BALANCER_PREFIX${it.id}" }
+        val chainServers = if (state.settings.strategy == BalanceStrategy.CHAIN && !fallback) {
+            val chain = ChainPoolPolicy.resolve(state.settings, activeEnabled)
+            val exit = activeEnabled.firstOrNull { it.id == chain.chainExitId }
+            require(exit != null) { "Для цепочки нужны минимум два сервера: вход и выход" }
+            chain.chainEntryIds.mapNotNull { entryId ->
+                val entry = activeEnabled.firstOrNull { it.id == entryId } ?: return@mapNotNull null
+                val stream = exit.outbound["streamSettings"]?.jsonObject ?: JsonObject(emptyMap())
+                val socketOptions = stream["sockopt"]?.jsonObject ?: JsonObject(emptyMap())
+                val chainedStream = JsonObject(stream.toMutableMap().apply {
+                    put("sockopt", JsonObject(socketOptions.toMutableMap().apply {
+                        put("dialerProxy", JsonPrimitive(entry.tag))
+                    }))
+                })
+                exit.copy(
+                    id = "chain-$entryId",
+                    name = "${exit.name} ← ${entry.name}",
+                    outbound = JsonObject(exit.outbound.toMutableMap().apply { put("streamSettings", chainedStream) }),
+                )
+            }.also { require(it.isNotEmpty()) { "Выберите хотя бы один вход для цепочки" } }
+        } else emptyList()
+        val candidates = when (state.settings.strategy) {
+            BalanceStrategy.MANUAL -> {
+                val selected = activeEnabled.firstOrNull { it.id == state.settings.manualServerId }
+                require(selected != null) { "Выберите сервер для ручного режима" }
+                listOf(selected)
+            }
+            BalanceStrategy.CHAIN -> chainServers
+            else -> activeEnabled
+        }
+        val healthy = candidates.filter { !state.settings.autoFailover || it.available != false }
+        val active = if (state.settings.strategy == BalanceStrategy.MANUAL) candidates else healthy.ifEmpty { candidates }
+        val tagged = enabled.map { server ->
+            JsonObject(server.outbound.toMutableMap().apply { put("tag", JsonPrimitive(server.tag)) })
+        } + chainServers.map { server ->
+            JsonObject(server.outbound.toMutableMap().apply { put("tag", JsonPrimitive(server.tag)) })
+        }
+
+        fun usableMembers(members: List<ServerNode>): List<ServerNode> {
+            val available = members.filter { !state.settings.autoFailover || it.available != false }
+            return available.ifEmpty { members }
+        }
+
+        val balancerPools = linkedMapOf<String, List<ServerNode>>()
+        if (active.isNotEmpty()) balancerPools[BALANCER_TAG] = active
+        val requestedGroupIds = state.routes.asSequence()
+            .filter { it.enabled && it.action == RouteAction.BALANCE }
+            .mapNotNull { it.groupId?.takeIf(String::isNotBlank) }
+            .toSet()
+        if (state.settings.strategy != BalanceStrategy.MANUAL) state.groups.filter { it.id in requestedGroupIds }.forEach { group ->
+            val members = enabled.filter { it.groupId == group.id || (it.groupId.isBlank() && it.subscriptionId == group.id) }
+            if (members.isNotEmpty()) balancerPools["$GROUP_BALANCER_PREFIX${group.id}"] = usableMembers(members)
+        }
+        if (state.settings.strategy == BalanceStrategy.GEOIP && !fallback &&
+            routeProfile !in setOf(RegionRouteProfile.BLOCKED_VPN, RegionRouteProfile.WHITELIST_VPN, RegionRouteProfile.ALL_DIRECT)) {
+            active.filter { GeoIpRouting.normalize(it.exitCountry).isNotEmpty() }
+                .groupBy { GeoIpRouting.normalize(it.exitCountry).lowercase() }
+                .forEach { (country, members) -> balancerPools["$GEOIP_BALANCER_PREFIX$country"] = members }
+        }
+        val balancerTags = mutableMapOf<String?, String>()
+        if (balancerPools.containsKey(BALANCER_TAG)) balancerTags[null] = BALANCER_TAG
+        state.groups.forEach { group ->
+            val tag = "$GROUP_BALANCER_PREFIX${group.id}"
+            if (balancerPools.containsKey(tag)) balancerTags[group.id] = tag
+        }
+
         val rules = buildJsonArray {
             enabled.forEach { server -> add(rule(outbound = server.tag, inbound = listOf(server.probeTag))) }
             add(rule(outbound = "direct", ip = PRIVATE_NETWORKS))
+            if (state.settings.dnsProvider != DnsProvider.SYSTEM) {
+                add(rule(
+                    outbound = "direct",
+                    ip = listOf(state.settings.dnsProvider.server.removeSuffix(":53")),
+                    port = "53",
+                    network = "tcp,udp",
+                ))
+            }
             add(rule(outbound = "dns-out", port = "53"))
             state.routes.filter { it.enabled }.forEach { item ->
                 val fixedServer = item.serverId?.let { id -> enabled.firstOrNull { it.id == id } }
                 if (!fallback && item.action == RouteAction.SERVER && fixedServer == null) return@forEach
                 val useBalance = item.action == RouteAction.BALANCE && !fallback
+                val balanceTag = if (useBalance) balancerTags[item.groupId] ?: balancerTags[null] else null
                 val domains = if (item.isIpRule) null else item.values
                 val ips = if (item.isIpRule) item.values else null
                 if (fallback && item.action != RouteAction.DIRECT && item.action != RouteAction.BLOCK) {
@@ -42,9 +113,10 @@ object ConfigBuilder {
                         item.action == RouteAction.BLOCK -> "block"
                         fallback -> QWDDT_TAG
                         item.action == RouteAction.SERVER -> fixedServer?.tag
+                        useBalance && balanceTag == null -> "direct"
                         else -> null
                     },
-                    balancer = if (useBalance) balancerTags[item.groupId] ?: BALANCER_TAG else null,
+                    balancer = balanceTag,
                     domains = domains,
                     ip = ips,
                 ))
@@ -74,9 +146,21 @@ object ConfigBuilder {
                 }
                 RegionRouteProfile.ALL_VPN, RegionRouteProfile.ALL_DIRECT -> Unit
             }
-            if (state.settings.stickySessions && !fallback && routeProfile !in setOf(RegionRouteProfile.BLOCKED_VPN, RegionRouteProfile.WHITELIST_VPN, RegionRouteProfile.ALL_DIRECT)) {
-                processUids.entries.sortedBy { it.key }.forEach { (packageName, uid) ->
-                    val server = active[((packageName.hashCode().toLong() and Long.MAX_VALUE) % active.size).toInt()]
+            if (state.settings.strategy == BalanceStrategy.GEOIP && !fallback &&
+                routeProfile !in setOf(RegionRouteProfile.BLOCKED_VPN, RegionRouteProfile.WHITELIST_VPN, RegionRouteProfile.ALL_DIRECT)) {
+                balancerPools.forEach { (tag, _) ->
+                    if (tag.startsWith(GEOIP_BALANCER_PREFIX)) {
+                        add(rule(balancer = tag, ip = listOf("geoip:${tag.removePrefix(GEOIP_BALANCER_PREFIX)}")))
+                    }
+                }
+            }
+            if (state.settings.stickySessions && state.settings.strategy !in setOf(BalanceStrategy.GEOIP, BalanceStrategy.CHAIN) && !fallback &&
+                routeProfile !in setOf(RegionRouteProfile.BLOCKED_VPN, RegionRouteProfile.WHITELIST_VPN, RegionRouteProfile.ALL_DIRECT)) {
+                val sticky = if (state.settings.autoFailover) {
+                    active.filter { server -> server.latencyMs?.let { it >= 0 } != false }
+                } else active
+                if (sticky.isNotEmpty()) processUids.entries.sortedBy { it.key }.forEach { (packageName, uid) ->
+                    val server = sticky[((packageName.hashCode().toLong() and Long.MAX_VALUE) % sticky.size).toInt()]
                     add(rule(outbound = server.tag, process = listOf(uid.toString())))
                 }
             }
@@ -105,7 +189,9 @@ object ConfigBuilder {
             put("log", buildJsonObject { put("loglevel", "warning") })
             put("env", buildJsonObject {
                 put("xray.tun.fd", tunFd.toString())
-                if (assetPath != null && routeProfile.needsRegionalData()) put("xray.location.asset", assetPath)
+                if (assetPath != null && (routeProfile.needsRegionalData() || state.settings.strategy == BalanceStrategy.GEOIP)) {
+                    put("xray.location.asset", assetPath)
+                }
             })
             put("inbounds", JsonArray(listOf(buildJsonObject {
                 put("tag", "tun-in"); put("protocol", "tun"); put("port", 0)
@@ -126,9 +212,7 @@ object ConfigBuilder {
             put("metrics", buildJsonObject { put("listen", "127.0.0.1:49227") })
             put("routing", buildJsonObject {
                 put("domainStrategy", "IPIfNonMatch"); put("rules", rules)
-                put("balancers", JsonArray(balancerTags.map { (groupId, tag) ->
-                    val members = active.filter { groupId == null || it.groupId == groupId }
-                    if (members.isEmpty()) return@map null
+                put("balancers", JsonArray(balancerPools.map { (tag, members) ->
                     buildJsonObject {
                         put("tag", tag); put("selector", JsonArray(members.map { JsonPrimitive(it.tag) })); put("fallbackTag", members.first().tag)
                         put("strategy", buildJsonObject {
@@ -141,10 +225,10 @@ object ConfigBuilder {
                             })
                         })
                     }
-                }.filterNotNull()))
+                }))
             })
             put("observatory", buildJsonObject {
-                put("subjectSelector", JsonArray(active.map { JsonPrimitive(it.tag) }))
+                put("subjectSelector", JsonArray(balancerPools.values.flatten().map { JsonPrimitive(it.tag) }.distinct()))
                 put("probeURL", "https://cp.cloudflare.com/"); put("probeInterval", "1m"); put("enableConcurrency", true)
             })
         }
@@ -167,6 +251,7 @@ object ConfigBuilder {
     const val QWDDT_TAG = "qwdtt-vk"
     private const val BALANCER_TAG = "flow-balance"
     private const val GROUP_BALANCER_PREFIX = "flow-group-"
+    private const val GEOIP_BALANCER_PREFIX = "flow-geoip-"
     private val PRIVATE_NETWORKS = listOf("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
         "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7", "fe80::/10")
     private val TELEGRAM_DOMAINS = listOf(

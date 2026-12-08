@@ -40,14 +40,16 @@ fun serverNodesFromOutbounds(
 ): List<ServerNode> = outbounds.mapIndexed { index, outbound ->
     val host = outbound.endpointHost() ?: "VLESS"
     val port = outbound.endpointPort() ?: 0
+    val name = outbound["tag"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "${subscriptionName} · ${index + 1}"
     ServerNode(
         id = UUID.nameUUIDFromBytes("$subscriptionId:$host:$port:${outbound.endpointUserId()}:$index".toByteArray()).toString(),
         subscriptionId = subscriptionId,
         groupId = groupId,
-        name = outbound["tag"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "${subscriptionName} · ${index + 1}",
+        name = name,
         host = host,
         port = port,
         outbound = outbound,
+        exitCountry = GeoIpRouting.countryFromName(name),
     )
 }
 
@@ -62,6 +64,7 @@ fun mergeServerNodes(existing: List<ServerNode>, incoming: List<ServerNode>): Li
             failedChecks = old.failedChecks,
             checkedAt = old.checkedAt,
             weight = old.weight,
+            exitCountry = old.exitCountry.ifBlank { node.exitCountry },
         )
     }
     return existing + updated.filter { candidate -> existing.none { it.id == candidate.id || it.connectionKey == candidate.connectionKey } }

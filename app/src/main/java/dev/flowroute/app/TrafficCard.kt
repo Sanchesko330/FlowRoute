@@ -30,13 +30,22 @@ private val TrafficColors = listOf(
 
 @Composable
 internal fun TrafficCard(servers: List<ServerNode>, traffic: Map<String, TrafficCounter>, connected: Boolean) {
-    val routes = servers.filter { it.enabled }.mapIndexed { index, server ->
+    val showAll = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    val enabledServers = servers.filter { it.enabled }
+    val routes = enabledServers.mapIndexed { index, server ->
         TrafficRoute(server.name, traffic["proxy-${server.id}"] ?: TrafficCounter(), TrafficColors[index % TrafficColors.size])
+    } + traffic.filterKeys { it.startsWith("proxy-chain-") }.entries.sortedBy { it.key }.mapIndexed { index, entry ->
+        val entryId = entry.key.removePrefix("proxy-chain-")
+        val name = enabledServers.firstOrNull { it.id == entryId }?.name ?: entryId
+        TrafficRoute("Цепочка · $name", entry.value, TrafficColors[index % TrafficColors.size])
     } + listOfNotNull(
         traffic["qwdtt-vk"]?.let { TrafficRoute("QWDTT", it, Color(0xFFC49AFF)) },
         TrafficRoute("Напрямую", traffic["direct"] ?: TrafficCounter(), Color(0xFF94A1B2)),
     )
     val total = routes.sumOf { it.counter.total }
+    val visibleRoutes = if (showAll.value || routes.size <= 8) routes else {
+        (routes.filter { it.counter.total > 0 } + routes.filter { it.counter.total == 0L }).take(8)
+    }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -57,7 +66,12 @@ internal fun TrafficCard(servers: List<ServerNode>, traffic: Map<String, Traffic
             if (total == 0L && !connected) {
                 Text("Нет данных за текущую сессию", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             } else {
-                routes.forEach { route -> TrafficRouteRow(route, total) }
+                visibleRoutes.forEach { route -> TrafficRouteRow(route, total) }
+                if (routes.size > 8) androidx.compose.material3.TextButton(
+                    onClick = { showAll.value = !showAll.value }, modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (showAll.value) "Скрыть список" else "Показать все ${routes.size}")
+                }
             }
         }
     }

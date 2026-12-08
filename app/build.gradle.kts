@@ -8,8 +8,8 @@ plugins {
 }
 
 val releaseSigningProperties = Properties().apply {
-    val file = rootDir.parentFile.resolve("FlowRoute-signing/keystore.properties")
-    if (file.isFile) file.inputStream().use(::load)
+    val file = rootDir.parentFile?.resolve("FlowRoute-signing/keystore.properties")
+    if (file?.isFile == true) file.inputStream().use(::load)
 }
 
 fun signingProperty(name: String): String =
@@ -23,8 +23,8 @@ android {
         applicationId = "dev.flowroute.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "1.5.9"
+        versionCode = 45
+        versionName = "1.5.11"
         buildConfigField("String", "GITHUB_REPOSITORY", "\"Sanchesko330/FlowRoute\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

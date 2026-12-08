@@ -53,6 +53,7 @@ data class ServerNode(
     val failedChecks: Int = 0,
     val checkedAt: Long = 0L,
     val weight: Int = 1,
+    val exitCountry: String = "",
 )
 
 enum class BalanceStrategy(val wireName: String, val title: String) {
@@ -60,6 +61,9 @@ enum class BalanceStrategy(val wireName: String, val title: String) {
     RANDOM("random", "Случайно"),
     LEAST_PING("leastPing", "Минимальная задержка"),
     LEAST_LOAD("leastLoad", "Минимальная нагрузка"),
+    MANUAL("random", "Вручную · один сервер"),
+    GEOIP("random", "По GeoIP назначения"),
+    CHAIN("random", "Случайные входы · один выход"),
 }
 
 enum class RouteAction(val title: String) {
@@ -104,6 +108,9 @@ enum class DnsProvider(val title: String, val server: String) {
 @Serializable
 data class AppSettings(
     val strategy: BalanceStrategy = BalanceStrategy.ROUND_ROBIN,
+    val manualServerId: String? = null,
+    val chainExitId: String? = null,
+    val chainEntryIds: List<String> = emptyList(),
     val appFilterEnabled: Boolean = false,
     val appFilterMode: AppFilterMode = AppFilterMode.EXCLUDE_SELECTED,
     val selectedApps: Set<String> = emptySet(),
@@ -154,6 +161,8 @@ data class AppState(
     val errorLogs: List<AppLogEntry> = emptyList(),
     val healthSamples: List<HealthSample> = emptyList(),
 )
+
+fun AppState.probeServers(): List<ServerNode> = servers.filter { it.enabled }.sortedBy { it.id }
 
 enum class QwdttStatus { IDLE, CHECKING_DNS, CHECKING_VK, STARTING, CONNECTED, ERROR }
 data class QwdttRuntimeState(

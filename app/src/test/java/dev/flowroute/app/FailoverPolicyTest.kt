@@ -1,11 +1,31 @@
 package dev.flowroute.app
 
-import dev.flowroute.app.data.FailoverPolicy
+import dev.flowroute.app.data.*
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FailoverPolicyTest {
+    private fun server() = ServerNode(
+        id = "a", groupId = "g", name = "A", host = "a.example.com", port = 443,
+        outbound = JsonObject(emptyMap()),
+    )
+
+    private fun state(
+        node: ServerNode = server(),
+        group: ServerGroup = ServerGroup("g", "Test"),
+        qwdtt: List<QwdttConfig> = emptyList(),
+        settings: AppSettings = AppSettings(),
+    ) = AppState(groups = listOf(group), selectedGroupId = "g", servers = listOf(node), qwdttConfigs = qwdtt, settings = settings)
+
+    private fun qwdtt(id: String) = QwdttConfig(
+        id = id, groupId = "g", name = "VK", peer = "192.0.2.1", hashes = "hash", password = "password",
+    )
+
     @Test
     fun excludesServerOnlyAfterTwoConsecutiveFailures() {
         val first = FailoverPolicy.nextState(0, successful = false)
@@ -30,11 +50,7 @@ class FailoverPolicyTest {
 
     @Test
     fun firstFailureSchedulesRetryWithoutFiveMinuteDelay() {
-        val server = dev.flowroute.app.data.ServerNode(
-            id = "a", groupId = "g", name = "A", host = "a.example.com", port = 443,
-            outbound = JsonObject(emptyMap()), failedChecks = 1,
-        )
-        assertEquals(30_000L, FailoverPolicy.checkInterval(listOf(server)))
+        assertEquals(30_000L, FailoverPolicy.checkInterval(listOf(server().copy(failedChecks = 1))))
     }
 
     @Test
@@ -45,36 +61,69 @@ class FailoverPolicyTest {
     }
 
     @Test
-    fun healthChangesDoNotRestartCoreOrDropApplicationSessions() {
-        val server = dev.flowroute.app.data.ServerNode(
-            id = "a", groupId = "g", name = "A", host = "a.example.com", port = 443,
-            outbound = JsonObject(emptyMap()),
-        )
-        val state = dev.flowroute.app.data.AppState(
-            groups = listOf(dev.flowroute.app.data.ServerGroup("g", "Test")),
-            selectedGroupId = "g", servers = listOf(server),
-        )
+    fun healthMetadataDoesNotRestartCoreButFailedStickyServerDoes() {
+        val state = state()
         val initial = FailoverPolicy.coreRouteKey(state)
-        val afterHealthChecks = state.copy(servers = listOf(server.copy(
-            available = false, latencyMs = -1, failedChecks = 2, checkedAt = 123456L,
+        val afterFirstFailure = state.copy(servers = listOf(server().copy(
+            available = true, latencyMs = -1, failedChecks = 1, checkedAt = 123456L,
         )))
-        assertEquals(initial, FailoverPolicy.coreRouteKey(afterHealthChecks))
-        assertEquals(initial, FailoverPolicy.coreRouteKey(state.copy(servers = listOf(server.copy(
+        assertNotEquals(initial, FailoverPolicy.coreRouteKey(afterFirstFailure))
+        assertEquals(initial, FailoverPolicy.coreRouteKey(state.copy(servers = listOf(server().copy(
             available = true, latencyMs = 120, failedChecks = 0, checkedAt = 223456L,
         )))))
     }
 
     @Test
-    fun enablingOrDisablingServerStillUpdatesCore() {
-        val server = dev.flowroute.app.data.ServerNode(
-            id = "a", groupId = "g", name = "A", host = "a.example.com", port = 443,
-            outbound = JsonObject(emptyMap()),
-        )
-        val state = dev.flowroute.app.data.AppState(
-            groups = listOf(dev.flowroute.app.data.ServerGroup("g", "Test")),
-            selectedGroupId = "g", servers = listOf(server),
-        )
+    fun firstFailureDoesNotRestartCoreWithoutStickySessions() {
+        val initialState = state(settings = AppSettings(stickySessions = false))
+        val afterFirstFailure = initialState.copy(servers = listOf(server().copy(
+            available = true, latencyMs = -1, failedChecks = 1, checkedAt = 123456L,
+        )))
+        assertEquals(FailoverPolicy.coreRouteKey(initialState), FailoverPolicy.coreRouteKey(afterFirstFailure))
+    }
+
+    @Test
+    fun confirmedFailureAndRecoveryRestartCore() {
+        val state = state()
         val initial = FailoverPolicy.coreRouteKey(state)
-        assertEquals(false, initial == FailoverPolicy.coreRouteKey(state.copy(servers = listOf(server.copy(enabled = false)))))
+        val down = state.copy(servers = listOf(server().copy(available = false, failedChecks = 2)))
+        assertNotEquals(initial, FailoverPolicy.coreRouteKey(down))
+        val recovered = down.copy(servers = listOf(server().copy(available = true, failedChecks = 0)))
+        assertNotEquals(FailoverPolicy.coreRouteKey(down), FailoverPolicy.coreRouteKey(recovered))
+    }
+
+    @Test
+    fun availabilityDoesNotRestartCoreWhenAutomaticFailoverIsDisabled() {
+        val state = state(settings = AppSettings(autoFailover = false))
+        val down = state.copy(servers = listOf(server().copy(available = false, failedChecks = 2)))
+        assertEquals(FailoverPolicy.coreRouteKey(state), FailoverPolicy.coreRouteKey(down))
+    }
+
+    @Test
+    fun weightAndOutboundChangesUpdateCore() {
+        val state = state()
+        val initial = FailoverPolicy.coreRouteKey(state)
+        assertNotEquals(initial, FailoverPolicy.coreRouteKey(state.copy(servers = listOf(server().copy(weight = 4)))))
+        val changedOutbound = server().copy(outbound = JsonObject(mapOf("protocol" to JsonPrimitive("vless"))))
+        assertNotEquals(initial, FailoverPolicy.coreRouteKey(state.copy(servers = listOf(changedOutbound))))
+    }
+
+    @Test
+    fun enablingOrDisablingServerStillUpdatesCore() {
+        val state = state()
+        val initial = FailoverPolicy.coreRouteKey(state)
+        assertNotEquals(initial, FailoverPolicy.coreRouteKey(state.copy(servers = listOf(server().copy(enabled = false)))))
+    }
+
+    @Test
+    fun staleQwdttIsStoppedAndCurrentConfigIsKept() {
+        val group = ServerGroup("g", "Test", useQwdttFallback = true)
+        val active = state(group = group, qwdtt = listOf(qwdtt("q1")))
+        assertFalse(FailoverPolicy.shouldStopQwdtt(active, "q1"))
+        assertTrue(FailoverPolicy.shouldStopQwdtt(active.copy(qwdttConfigs = emptyList()), "q1"))
+        assertTrue(FailoverPolicy.shouldStopQwdtt(active.copy(qwdttConfigs = listOf(qwdtt("q2"))), "q1"))
+        assertTrue(FailoverPolicy.shouldStopQwdtt(active.copy(groups = listOf(group.copy(useQwdttFallback = false))), "q1"))
+        val only = active.copy(groups = listOf(group.copy(useQwdttFallback = false, qwdttOnly = true)))
+        assertFalse(FailoverPolicy.shouldStopQwdtt(only, "q1"))
     }
 }

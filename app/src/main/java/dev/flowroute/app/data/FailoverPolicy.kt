@@ -18,8 +18,22 @@ object FailoverPolicy {
 
     fun coreRouteKey(state: AppState): List<String> {
         val group = state.activeGroup()
-        return listOf(group?.id.orEmpty(), group?.qwdttOnly.toString(), group?.useQwdttFallback.toString(), state.settings.toString()) +
+        val qwdttId = state.qwdttConfigs.firstOrNull { it.groupId == group?.id }?.id.orEmpty()
+        return listOf(group?.id.orEmpty(), group?.qwdttOnly.toString(), group?.useQwdttFallback.toString(), qwdttId, state.settings.toString()) +
             state.routes.filter { it.enabled }.map { "${it.id}:${it.action}:${it.values}:${it.serverId}:${it.groupId}" } +
-            state.activeServers().filter { it.enabled }.map { it.id }.sorted()
+            state.probeServers().map { server ->
+                val available = !state.settings.autoFailover || server.available != false
+                val stickyHealth = if (state.settings.autoFailover && state.settings.stickySessions) {
+                    ":${server.latencyMs?.let { it >= 0 } != false}"
+                } else ""
+                "${server.id}:${server.groupId}:$available:${server.weight}:${server.outbound}$stickyHealth"
+            }
+    }
+
+    fun shouldStopQwdtt(state: AppState, runningConfigId: String): Boolean {
+        val group = state.activeGroup()
+        val expected = state.qwdttConfigs.firstOrNull { it.groupId == group?.id }
+        return expected == null || expected.id != runningConfigId ||
+            (group?.useQwdttFallback != true && group?.qwdttOnly != true)
     }
 }

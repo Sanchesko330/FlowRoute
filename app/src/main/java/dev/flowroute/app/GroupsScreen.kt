@@ -87,7 +87,8 @@ internal fun GroupsScreen(state: AppState, viewModel: MainViewModel) {
                             }
                             subscriptions.forEach { subscription ->
                                 SubscriptionCard(subscription, nodes.filter { it.subscriptionId == subscription.id }, busy,
-                                    state.settings.strategy == BalanceStrategy.LEAST_LOAD, viewModel)
+                                    state.settings.strategy == BalanceStrategy.LEAST_LOAD,
+                                    state.settings.strategy == BalanceStrategy.GEOIP, viewModel)
                             }
                             val standaloneNodes = nodes.filter { node -> subscriptions.none { it.id == node.subscriptionId } }
                             if (standaloneNodes.isNotEmpty()) {
@@ -96,8 +97,12 @@ internal fun GroupsScreen(state: AppState, viewModel: MainViewModel) {
                             }
                             if (nodes.isEmpty()) Text("Нет VLESS-серверов", color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
-                            standaloneNodes.forEach { server -> GroupServerCard(server, state.settings.strategy == BalanceStrategy.LEAST_LOAD,
-                                onToggle = { viewModel.toggleServer(server.id) }, onWeight = { viewModel.setServerWeight(server.id, it) }) }
+                            standaloneNodes.forEach { server -> GroupServerCard(server,
+                                showWeight = state.settings.strategy == BalanceStrategy.LEAST_LOAD,
+                                showCountry = state.settings.strategy == BalanceStrategy.GEOIP,
+                                onToggle = { viewModel.toggleServer(server.id) },
+                                onWeight = { viewModel.setServerWeight(server.id, it) },
+                                onCountry = { viewModel.setServerCountry(server.id, it) }) }
                             TextButton(onClick = { viewModel.removeGroup(group.id) }, modifier = Modifier.align(Alignment.End)) {
                                 Icon(Icons.Rounded.DeleteOutline, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Удалить группу")
                             }
@@ -127,7 +132,7 @@ private fun GroupHeader(group: ServerGroup, nodes: List<ServerNode>, subscriptio
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(group.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val alive = nodes.count { it.available != false && it.enabled }
-            Text("$alive активных · ${nodes.size} конфигов · $subscriptionCount подписок", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text("${ruCount(alive, "активен", "активных", "активных")} · ${ruCount(nodes.size, "конфиг", "конфига", "конфигов")} · ${ruCount(subscriptionCount, "подписка", "подписки", "подписок")}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         if (onRefresh != null) IconButton(onClick = onRefresh, enabled = !busy) { Icon(Icons.Rounded.Refresh, "Обновить подписки группы", tint = MaterialTheme.colorScheme.primary) }
         Icon(Icons.Rounded.ExpandMore, "Раскрыть", Modifier.rotate(rotation), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -202,7 +207,8 @@ private fun SmallGroupAction(text: String, icon: androidx.compose.ui.graphics.ve
 }
 
 @Composable
-private fun SubscriptionCard(subscription: Subscription, nodes: List<ServerNode>, busy: Boolean, showWeight: Boolean, viewModel: MainViewModel) {
+private fun SubscriptionCard(subscription: Subscription, nodes: List<ServerNode>, busy: Boolean,
+    showWeight: Boolean, showCountry: Boolean, viewModel: MainViewModel) {
     Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .6f))) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -210,7 +216,7 @@ private fun SubscriptionCard(subscription: Subscription, nodes: List<ServerNode>
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(subscription.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val updated = if (subscription.updatedAt > 0) SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(subscription.updatedAt)) else "не обновлялась"
-                    Text("$updated · конфигов: ${nodes.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("$updated · ${ruCount(nodes.size, "конфиг", "конфига", "конфигов")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton(onClick = { viewModel.refreshSubscription(subscription.id) }, enabled = !busy) { Icon(Icons.Rounded.Refresh, "Обновить") }
                 IconButton(onClick = { viewModel.removeSubscription(subscription.id) }) { Icon(Icons.Rounded.Close, "Удалить") }
@@ -218,15 +224,18 @@ private fun SubscriptionCard(subscription: Subscription, nodes: List<ServerNode>
             if (subscription.lastError.isNotBlank()) Text(subscription.lastError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             SettingSwitch("Автообновление", "Проверять изменения подписки", subscription.autoRefresh) { viewModel.toggleSubscription(subscription.id) }
             if (nodes.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                nodes.forEach { server -> GroupServerCard(server, showWeight,
-                    onToggle = { viewModel.toggleServer(server.id) }, onWeight = { viewModel.setServerWeight(server.id, it) }) }
+                nodes.forEach { server -> GroupServerCard(server, showWeight, showCountry,
+                    onToggle = { viewModel.toggleServer(server.id) },
+                    onWeight = { viewModel.setServerWeight(server.id, it) },
+                    onCountry = { viewModel.setServerCountry(server.id, it) }) }
             }
         }
     }
 }
 
 @Composable
-private fun GroupServerCard(server: ServerNode, showWeight: Boolean, onToggle: () -> Unit, onWeight: (Int) -> Unit) {
+private fun GroupServerCard(server: ServerNode, showWeight: Boolean, showCountry: Boolean,
+    onToggle: () -> Unit, onWeight: (Int) -> Unit, onCountry: (String) -> Unit) {
     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f))) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -252,6 +261,22 @@ private fun GroupServerCard(server: ServerNode, showWeight: Boolean, onToggle: (
                 IconButton(onClick = { onWeight(server.weight - 1) }, enabled = server.weight > 1) { Icon(Icons.Rounded.Remove, "Меньше") }
                 Text(server.weight.toString(), fontWeight = FontWeight.Bold)
                 IconButton(onClick = { onWeight(server.weight + 1) }, enabled = server.weight < 10) { Icon(Icons.Rounded.Add, "Больше") }
+            }
+            if (showCountry) {
+                var country by remember(server.id, server.exitCountry) { mutableStateOf(server.exitCountry) }
+                OutlinedTextField(
+                    value = country,
+                    onValueChange = { input ->
+                        val value = input.filter { it.isLetter() }.take(2).uppercase(Locale.ROOT)
+                        country = value
+                        if (value.isEmpty() || GeoIpRouting.normalize(value).isNotEmpty()) onCountry(value)
+                    },
+                    label = { Text("Страна выхода (ISO)") },
+                    placeholder = { Text("Например, NL") },
+                    supportingText = { Text("Определяется по флагу в названии; здесь можно исправить") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                )
             }
         }
     }

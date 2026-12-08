@@ -72,6 +72,124 @@ class ConfigBuilderTest {
     }
 
     @Test
+    fun `manual strategy uses only selected server even when it failed`() {
+        val state = testState(
+            servers = listOf(server("a"), server("b").copy(available = false)),
+            settings = AppSettings(strategy = BalanceStrategy.MANUAL, manualServerId = "b"),
+        )
+        val balancer = ConfigBuilder.build(state, 1)
+            .getValue("routing").jsonObject.getValue("balancers").jsonArray.map { it.jsonObject }
+            .single { it["tag"]?.jsonPrimitive?.content == "flow-balance" }
+        assertEquals(listOf("proxy-b"), balancer.getValue("selector").jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test
+    fun `geoip strategy routes matching country and keeps main fallback`() {
+        val state = testState(
+            servers = listOf(
+                server("a").copy(exitCountry = "DE"),
+                server("b").copy(exitCountry = "NL"),
+                server("c").copy(exitCountry = "de"),
+            ),
+            settings = AppSettings(strategy = BalanceStrategy.GEOIP),
+        )
+        val config = ConfigBuilder.build(state, 1, mapOf("example.app" to 10123), assetPath = "/data/geodata")
+        val balancers = config.getValue("routing").jsonObject.getValue("balancers").jsonArray.map { it.jsonObject }
+        val german = balancers.single { it["tag"]?.jsonPrimitive?.content == "flow-geoip-de" }
+        assertEquals(listOf("proxy-a", "proxy-c"), german.getValue("selector").jsonArray.map { it.jsonPrimitive.content })
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val germanRule = rules.single { it["ip"]?.jsonArray?.contains(JsonPrimitive("geoip:de")) == true }
+        assertEquals("flow-geoip-de", germanRule.getValue("balancerTag").jsonPrimitive.content)
+        assertTrue(rules.none { it["process"] != null })
+        assertEquals("flow-balance", rules.last().getValue("balancerTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `russian direct has priority over geoip country pool`() {
+        val state = testState(
+            servers = listOf(server("ru-exit").copy(exitCountry = "RU"), server("de-exit").copy(exitCountry = "DE")),
+            settings = AppSettings(strategy = BalanceStrategy.GEOIP, regionProfile = RegionRouteProfile.RU_DIRECT),
+        )
+        val config = ConfigBuilder.build(state, 1, assetPath = "/data/geodata")
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val direct = rules.indexOfFirst {
+            it["outboundTag"]?.jsonPrimitive?.content == "direct" &&
+                it["ip"]?.jsonArray?.contains(JsonPrimitive("ext:geoip-ru-only.dat:ru-whitelist")) == true
+        }
+        val geoIp = rules.indexOfFirst { it["balancerTag"]?.jsonPrimitive?.content == "flow-geoip-ru" }
+        assertTrue(direct in 0 until geoIp)
+        assertEquals("/data/geodata", config.getValue("env").jsonObject.getValue("xray.location.asset").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `direct catch all disables geoip routing`() {
+        val state = testState(
+            servers = listOf(server("de-exit").copy(exitCountry = "DE")),
+            settings = AppSettings(strategy = BalanceStrategy.GEOIP, regionProfile = RegionRouteProfile.ALL_DIRECT),
+        )
+        val config = ConfigBuilder.build(state, 1, assetPath = "/data/geodata")
+        val routing = config.getValue("routing").jsonObject
+        assertTrue(routing.getValue("rules").jsonArray.none {
+            it.jsonObject["balancerTag"]?.jsonPrimitive?.content?.startsWith("flow-geoip-") == true
+        })
+        assertTrue(routing.getValue("balancers").jsonArray.none {
+            it.jsonObject["tag"]?.jsonPrimitive?.content?.startsWith("flow-geoip-") == true
+        })
+        assertEquals("/data/geodata", config.getValue("env").jsonObject.getValue("xray.location.asset").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `chain sends every entry through fixed exit and disables sticky`() {
+        val state = testState(
+            servers = listOf(server("entry-a"), server("entry-b"), server("exit").copy(available = false)),
+            settings = AppSettings(
+                strategy = BalanceStrategy.CHAIN,
+                chainExitId = "exit",
+                chainEntryIds = listOf("entry-a", "entry-b"),
+            ),
+        )
+        val config = ConfigBuilder.build(state, 1, mapOf("example.app" to 10123))
+        val outbounds = config.getValue("outbounds").jsonArray.map { it.jsonObject }
+        listOf("entry-a", "entry-b").forEach { entry ->
+            val chained = outbounds.single { it["tag"]?.jsonPrimitive?.content == "proxy-chain-$entry" }
+            val socketOptions = chained.getValue("streamSettings").jsonObject.getValue("sockopt").jsonObject
+            assertEquals("proxy-$entry", socketOptions.getValue("dialerProxy").jsonPrimitive.content)
+            assertEquals("exit.example.com", chained.getValue("settings").jsonObject.getValue("vnext").jsonArray.single()
+                .jsonObject.getValue("address").jsonPrimitive.content)
+        }
+        val balancer = config.getValue("routing").jsonObject.getValue("balancers").jsonArray.map { it.jsonObject }
+            .single { it["tag"]?.jsonPrimitive?.content == "flow-balance" }
+        assertEquals(listOf("proxy-chain-entry-a", "proxy-chain-entry-b"),
+            balancer.getValue("selector").jsonArray.map { it.jsonPrimitive.content })
+        assertTrue(config.getValue("routing").jsonObject.getValue("rules").jsonArray.none { it.jsonObject["process"] != null })
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `chain rejects a single server`() {
+        ConfigBuilder.build(testState(
+            servers = listOf(server("only")),
+            settings = AppSettings(strategy = BalanceStrategy.CHAIN, chainExitId = "only"),
+        ), 1)
+    }
+
+    @Test
+    fun `selected public dns goes directly before dns interceptor`() {
+        val state = testState(
+            servers = listOf(server("a")),
+            settings = AppSettings(dnsProvider = DnsProvider.YANDEX),
+        )
+        val rules = ConfigBuilder.build(state, 1)
+            .getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val directDns = rules.indexOfFirst {
+            it["outboundTag"]?.jsonPrimitive?.content == "direct" &&
+                it["ip"]?.jsonArray?.contains(JsonPrimitive("77.88.8.8")) == true
+        }
+        val dnsInterceptor = rules.indexOfFirst { it["outboundTag"]?.jsonPrimitive?.content == "dns-out" }
+        assertTrue(directDns in 0 until dnsInterceptor)
+        assertEquals("53", rules[directDns].getValue("port").jsonPrimitive.content)
+    }
+
+    @Test
     fun `fixed server route uses selected active outbound`() {
         val route = RouteRule("r", "Work", listOf("domain:work.example"), action = RouteAction.SERVER, serverId = "b")
         val config = ConfigBuilder.build(testState(servers = listOf(server("a"), server("b")), routes = listOf(route)), 1)
@@ -93,6 +211,27 @@ class ConfigBuilderTest {
         val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
         assertTrue(rules.any { it["inboundTag"]?.jsonArray?.contains(JsonPrimitive("probe-a")) == true && it["outboundTag"]?.jsonPrimitive?.content == "proxy-a" })
         assertEquals(2, config.getValue("inbounds").jsonArray.count { it.jsonObject["tag"]?.jsonPrimitive?.content?.startsWith("probe-") == true })
+    }
+
+    @Test
+    fun `sticky avoids server whose latest check failed before confirmed exclusion`() {
+        val state = testState(servers = listOf(
+            server("a").copy(available = true, latencyMs = -1, failedChecks = 1),
+            server("b").copy(available = true, latencyMs = 120),
+        ))
+        val rules = ConfigBuilder.build(state, 1, mapOf("example.app" to 10123))
+            .getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val sticky = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("proxy-b", sticky.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `without successful sticky candidates app uses main balancer`() {
+        val state = testState(servers = listOf(server("a").copy(available = true, latencyMs = -1, failedChecks = 1)))
+        val rules = ConfigBuilder.build(state, 1, mapOf("example.app" to 10123))
+            .getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        assertTrue(rules.none { it["process"] != null })
+        assertEquals("flow-balance", rules.last().getValue("balancerTag").jsonPrimitive.content)
     }
 
     @Test
@@ -299,6 +438,71 @@ class ConfigBuilderTest {
         val youtube = rules.single { it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:youtube.com")) == true }
         assertEquals("direct", youtube.getValue("outboundTag").jsonPrimitive.content)
         assertTrue(rules.none { it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:youtube.com")) == true && it["outboundTag"]?.jsonPrimitive?.content == "block" })
+    }
+
+    @Test
+    fun `probe ports follow stable server id order`() {
+        val config = ConfigBuilder.build(testState(servers = listOf(server("b"), server("a"))), 1)
+        val probes = config.getValue("inbounds").jsonArray.map { it.jsonObject }
+            .filter { it["tag"]?.jsonPrimitive?.content?.startsWith("probe-") == true }
+            .associate { it.getValue("tag").jsonPrimitive.content to it.getValue("port").jsonPrimitive.int }
+        assertEquals(ConfigBuilder.PROBE_PORT_BASE, probes.getValue("probe-a"))
+        assertEquals(ConfigBuilder.PROBE_PORT_BASE + 1, probes.getValue("probe-b"))
+    }
+
+    @Test
+    fun `balance rule can use another group with matching probes`() {
+        val other = server("z").copy(groupId = "other")
+        val route = RouteRule("r", "Other", listOf("domain:other.example"), action = RouteAction.BALANCE, groupId = "other")
+        val state = testState(servers = listOf(server("a"), other), routes = listOf(route)).copy(
+            groups = listOf(ServerGroup("g", "Test"), ServerGroup("other", "Other")),
+        )
+        val config = ConfigBuilder.build(state, 1)
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val custom = rules.single { it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:other.example")) == true }
+        assertEquals("flow-group-other", custom.getValue("balancerTag").jsonPrimitive.content)
+        val balancer = config.getValue("routing").jsonObject.getValue("balancers").jsonArray.map { it.jsonObject }
+            .single { it["tag"]?.jsonPrimitive?.content == "flow-group-other" }
+        assertEquals(listOf("proxy-z"), balancer.getValue("selector").jsonArray.map { it.jsonPrimitive.content })
+        assertTrue(config.getValue("outbounds").jsonArray.any { it.jsonObject["tag"]?.jsonPrimitive?.content == "proxy-z" })
+        assertTrue(config.getValue("inbounds").jsonArray.any { it.jsonObject["tag"]?.jsonPrimitive?.content == "probe-z" })
+    }
+
+    @Test
+    fun `removed balance group falls back to main balancer`() {
+        val route = RouteRule("r", "Missing", listOf("domain:missing.example"), action = RouteAction.BALANCE, groupId = "missing")
+        val config = ConfigBuilder.build(testState(servers = listOf(server("a")), routes = listOf(route)), 1)
+        val custom = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+            .single { it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:missing.example")) == true }
+        assertEquals("flow-balance", custom.getValue("balancerTag").jsonPrimitive.content)
+        assertTrue(config.getValue("routing").jsonObject.getValue("balancers").jsonArray.none {
+            it.jsonObject["tag"]?.jsonPrimitive?.content == "flow-group-missing"
+        })
+    }
+
+    @Test
+    fun `empty balance group falls back to main balancer`() {
+        val route = RouteRule("r", "Empty", listOf("domain:empty.example"), action = RouteAction.BALANCE, groupId = "empty")
+        val state = testState(servers = listOf(server("a")), routes = listOf(route)).copy(
+            groups = listOf(ServerGroup("g", "Test"), ServerGroup("empty", "Empty")),
+        )
+        val custom = ConfigBuilder.build(state, 1).getValue("routing").jsonObject.getValue("rules").jsonArray
+            .map { it.jsonObject }.single { it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:empty.example")) == true }
+        assertEquals("flow-balance", custom.getValue("balancerTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `all direct without servers never emits dangling balancer`() {
+        val route = RouteRule("r", "Balance", listOf("domain:balance.example"), action = RouteAction.BALANCE, groupId = "other")
+        val state = testState(routes = listOf(route), settings = AppSettings(regionProfile = RegionRouteProfile.ALL_DIRECT)).copy(
+            groups = listOf(ServerGroup("g", "Test"), ServerGroup("other", "Other")),
+        )
+        val config = ConfigBuilder.build(state, 1)
+        val custom = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+            .single { it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:balance.example")) == true }
+        assertEquals("direct", custom.getValue("outboundTag").jsonPrimitive.content)
+        assertTrue(!custom.containsKey("balancerTag"))
+        assertTrue(config.getValue("routing").jsonObject.getValue("balancers").jsonArray.isEmpty())
     }
 
     @Test(expected = IllegalArgumentException::class)

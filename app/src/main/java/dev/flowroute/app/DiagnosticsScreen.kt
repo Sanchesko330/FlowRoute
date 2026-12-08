@@ -111,7 +111,7 @@ internal fun DiagnosticsScreen(state: AppState, status: VpnStatus, viewModel: Ma
                     FilterChip(selected = range == item, onClick = { range = item }, label = { Text(item.title) })
                 }
             }
-            Text("При активном VPN: каждые 5 минут, после сбоев — каждую минуту", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text("При активном VPN: каждые 5 минут, после сбоев — каждые 30 секунд", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         if (monitoredServers.isEmpty()) item { Text("Добавьте серверы для мониторинга", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(monitoredServers, key = { "health-${it.id}" }) { server ->

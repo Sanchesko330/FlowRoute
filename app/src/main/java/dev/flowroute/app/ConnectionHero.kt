@@ -105,7 +105,7 @@ internal fun ConnectionHero(
                             VpnStatus.ERROR -> "Не удалось подключиться"
                         }, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                         if (current == VpnStatus.CONNECTED) {
-                            Text("$activeServers серверов · $activeRules правил", color = Color(0xFF94A1B2), style = MaterialTheme.typography.bodyMedium,
+                            Text("${dev.flowroute.app.data.ruCount(activeServers, "сервер", "сервера", "серверов")} · ${dev.flowroute.app.data.ruCount(activeRules, "правило", "правила", "правил")}", color = Color(0xFF94A1B2), style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
                         }
                     }

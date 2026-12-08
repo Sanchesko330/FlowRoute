@@ -43,6 +43,7 @@ class FlowRouteVpnService : VpnService() {
     private var statsWatchdogJob: kotlinx.coroutines.Job? = null
     private var failoverJob: kotlinx.coroutines.Job? = null
     private var healthJob: kotlinx.coroutines.Job? = null
+    private var chainRotationJob: kotlinx.coroutines.Job? = null
     private var fallbackJob: kotlinx.coroutines.Job? = null
     private var recoveryChecks = 0
     private var qwdttFailedChecks = 0
@@ -68,15 +69,38 @@ class FlowRouteVpnService : VpnService() {
         settings.appFilterEnabled(channel).toString(),
         settings.appFilterMode(channel).name,
         settings.selectedApps(channel).sorted().joinToString(","),
+        dnsServers(settings).joinToString(","),
     ).joinToString("|")
+
+    @Suppress("DEPRECATION") // allNetworks нужен для исключения DNS предыдущего VPN на Android 8–12.
+    private fun systemDnsServers(): List<java.net.InetAddress> {
+        val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
+        val networks = connectivity.allNetworks.filter { network ->
+            val capabilities = connectivity.getNetworkCapabilities(network)
+            capabilities != null &&
+                !capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) &&
+                capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
+        val active = connectivity.activeNetwork?.takeIf(networks::contains)
+        return (if (active != null) listOf(active) else networks).flatMap { network ->
+            connectivity.getLinkProperties(network)?.dnsServers.orEmpty()
+        }
+    }
+
+    private fun dnsServers(settings: AppSettings): List<String> = TunnelDnsPolicy.servers(
+        provider = settings.dnsProvider,
+        systemServers = if (settings.dnsProvider == dev.flowroute.app.data.DnsProvider.SYSTEM) systemDnsServers() else emptyList(),
+        ipv6Enabled = settings.ipv6Enabled,
+    )
 
     private fun createTunnel(state: AppState, qwdttActive: Boolean): ParcelFileDescriptor {
         val settings = state.settings
         val channel = if (qwdttActive) RoutingChannel.QWDTT else RoutingChannel.VLESS
         val builder = Builder().setSession("FlowRoute").setMtu(1500)
             .addAddress("172.19.0.2", 30).addRoute("0.0.0.0", 0)
-            .addDnsServer("1.1.1.1").addDisallowedApplication(packageName)
-        if (settings.ipv6Enabled) builder.addAddress("fdfe:dcba:9876::2", 126).addRoute("::", 0).addDnsServer("2606:4700:4700::1111")
+            .addDisallowedApplication(packageName)
+        dnsServers(settings).forEach(builder::addDnsServer)
+        if (settings.ipv6Enabled) builder.addAddress("fdfe:dcba:9876::2", 126).addRoute("::", 0)
         if (settings.appFilterEnabled(channel)) settings.selectedApps(channel).forEach { app ->
             runCatching { when (settings.appFilterMode(channel)) {
                 AppFilterMode.EXCLUDE_SELECTED -> builder.addDisallowedApplication(app)
@@ -90,14 +114,28 @@ class FlowRouteVpnService : VpnService() {
         return builder.establish() ?: error("Android не создал VPN-интерфейс")
     }
 
+    private suspend fun ensureCoreData(settings: AppSettings, channel: RoutingChannel) {
+        if (settings.regionProfile(channel).needsRegionalData()) RegionalDataManager.ensure(this)
+        if (settings.strategy == BalanceStrategy.GEOIP) RegionalDataManager.ensureGeoIp(this)
+    }
+
+    private fun coreAssetPath(settings: AppSettings, channel: RoutingChannel): String? =
+        if (settings.regionProfile(channel).needsRegionalData() || settings.strategy == BalanceStrategy.GEOIP) {
+            RegionalDataManager.assetDir(this).absolutePath
+        } else null
+
     private suspend fun startTunnel() {
         mutableStatus.value = VpnStatus.CONNECTING; mutableLastError.value = ""
         try {
             if (prepare(this) != null) error("Нет разрешения на VPN")
-            val state = (application as FlowRouteApp).store.state.value
+            val store = (application as FlowRouteApp).store
+            if (store.state.value.settings.strategy == BalanceStrategy.CHAIN) store.update { current ->
+                current.copy(settings = ChainPoolPolicy.resolve(current.settings, current.activeServers()))
+            }
+            val state = store.state.value
             activeChannelQwdtt = state.activeGroup()?.qwdttOnly == true || QwdttEngine.activeSocksPort != null
             val channel = if (activeChannelQwdtt) RoutingChannel.QWDTT else RoutingChannel.VLESS
-            if (state.settings.regionProfile(channel).needsRegionalData()) RegionalDataManager.ensure(this)
+            ensureCoreData(state.settings, channel)
             tunnel = createTunnel(state, activeChannelQwdtt)
             activeTunnelKey = tunnelKey(state.settings, channel)
             XrayGateway.prepareDns(this, state.settings.dnsProvider)
@@ -106,7 +144,7 @@ class FlowRouteVpnService : VpnService() {
             }
             val processUids = if (state.settings.stickySessions) packageManager.getInstalledApplications(0)
                 .filter { it.packageName != packageName }.associate { it.packageName to it.uid } else emptyMap()
-            val assetPath = if (state.settings.regionProfile(channel).needsRegionalData()) RegionalDataManager.assetDir(this).absolutePath else null
+            val assetPath = coreAssetPath(state.settings, channel)
             XrayGateway.start(ConfigBuilder.build(state, tunnel!!.fd, processUids, assetPath, QwdttEngine.activeSocksPort)).getOrThrow()
             mutableStatus.value = VpnStatus.CONNECTED
             mutableTraffic.value = emptyMap(); mutableSpeeds.value = emptyMap(); mutableSamples.value = emptyList()
@@ -114,12 +152,33 @@ class FlowRouteVpnService : VpnService() {
             startStatsCollection()
             failoverJob = scope.launch { watchFailover() }
             healthJob = scope.launch { watchHealth() }
+            chainRotationJob = scope.launch { watchChainRotation() }
         } catch (error: Throwable) {
             android.util.Log.e("FlowRouteVpn", "Xray startup failed", error)
             val message = error.message ?: "Не удалось запустить VPN"
             (application as FlowRouteApp).store.recordError("VPN", error)
             mutableLastError.value = message; log("Ошибка запуска: $message")
             shutdown(); mutableStatus.value = VpnStatus.ERROR
+        }
+    }
+
+    private suspend fun watchChainRotation() {
+        while (true) {
+            delay(kotlin.random.Random.nextLong(3 * 60_000L, 7 * 60_000L))
+            val state = (application as FlowRouteApp).store.state.value
+            val settings = state.settings
+            if (settings.strategy != BalanceStrategy.CHAIN || status.value != VpnStatus.CONNECTED) continue
+            val exitId = settings.chainExitId ?: continue
+            val candidates = state.activeServers().filter {
+                it.enabled && (!settings.autoFailover || it.available != false)
+            }.map { it.id }
+            val next = ChainPoolPolicy.rotate(settings.chainEntryIds, candidates, exitId, kotlin.random.Random.Default)
+            if (next != settings.chainEntryIds && next.isNotEmpty()) {
+                (application as FlowRouteApp).store.update { current ->
+                    current.copy(settings = current.settings.copy(chainEntryIds = next))
+                }
+                log("Цепочка: обновлена часть входов, выход сохранён")
+            }
         }
     }
 
@@ -145,9 +204,8 @@ class FlowRouteVpnService : VpnService() {
         statsJob?.cancel(); statsJob = null
         try {
             val state = (application as FlowRouteApp).store.state.value
-            val activeGroupId = state.activeGroup()?.id
-            val activeQwdtt = state.qwdttConfigs.firstOrNull { it.id == QwdttEngine.state.value.configId }
-            if (activeQwdtt != null && (activeQwdtt.groupId != activeGroupId || state.groups.firstOrNull { it.id == activeGroupId }?.useQwdttFallback != true)) {
+            val runningQwdttId = QwdttEngine.state.value.configId
+            if (QwdttEngine.activeSocksPort != null && FailoverPolicy.shouldStopQwdtt(state, runningQwdttId)) {
                 QwdttEngine.stop()
             }
             val qwdttPort = QwdttEngine.activeSocksPort
@@ -159,7 +217,7 @@ class FlowRouteVpnService : VpnService() {
             }
             val qwdttActive = qwdttPort != null
             val channel = if (qwdttActive) RoutingChannel.QWDTT else RoutingChannel.VLESS
-            if (state.settings.regionProfile(channel).needsRegionalData()) RegionalDataManager.ensure(this)
+            ensureCoreData(state.settings, channel)
             XrayGateway.stop()
             val nextTunnelKey = tunnelKey(state.settings, channel)
             val nextTunnel = if (qwdttActive != activeChannelQwdtt || nextTunnelKey != activeTunnelKey) {
@@ -173,7 +231,7 @@ class FlowRouteVpnService : VpnService() {
             XrayGateway.prepareDns(this, state.settings.dnsProvider)
             val processUids = if (state.settings.stickySessions) packageManager.getInstalledApplications(0)
                 .filter { it.packageName != packageName }.associate { it.packageName to it.uid } else emptyMap()
-            val assetPath = if (state.settings.regionProfile(channel).needsRegionalData()) RegionalDataManager.assetDir(this).absolutePath else null
+            val assetPath = coreAssetPath(state.settings, channel)
             XrayGateway.start(ConfigBuilder.build(state, nextTunnel.fd, processUids, assetPath, qwdttPort)).getOrThrow()
             log(if (qwdttPort == null) "Failover: маршруты обновлены без перезапуска VPN" else "QWDTT: трафик переведён на резервный канал")
             startStatsCollection()
@@ -215,15 +273,18 @@ class FlowRouteVpnService : VpnService() {
             }
             val enabled = state.activeServers().filter { it.enabled }
             if (enabled.isNotEmpty()) {
+                val probeServers = state.probeServers()
                 val delays = XrayGateway.queryActiveLatencies(state)
+                val delayById = probeServers.mapIndexed { index, server ->
+                    server.id to (delays.getOrNull(index) ?: -1)
+                }.toMap()
                 store.update { current -> current.copy(servers = current.servers.map { server ->
-                    val index = enabled.indexOfFirst { it.id == server.id }
-                    if (index < 0) return@map server
-                    val delayMs = delays.getOrNull(index) ?: -1
+                    if (enabled.none { it.id == server.id }) return@map server
+                    val delayMs = delayById[server.id] ?: -1
                     val (failures, available) = FailoverPolicy.nextState(server.failedChecks, delayMs >= 0)
                     server.copy(latencyMs = delayMs, available = available, failedChecks = failures, checkedAt = now)
                 }) }
-                store.recordHealth(enabled.mapIndexed { index, server -> HealthSample(server.id, now, delays.getOrNull(index) ?: -1) })
+                store.recordHealth(enabled.map { server -> HealthSample(server.id, now, delayById[server.id] ?: -1) })
 
                 val updated = store.state.value
                 val updatedGroup = updated.activeGroup()
@@ -354,6 +415,7 @@ class FlowRouteVpnService : VpnService() {
     private fun shutdown() {
         failoverJob?.cancel(); failoverJob = null
         healthJob?.cancel(); healthJob = null
+        chainRotationJob?.cancel(); chainRotationJob = null
         fallbackJob?.cancel(); fallbackJob = null
         statsWatchdogJob?.cancel(); statsWatchdogJob = null
         statsJob?.cancel(); statsJob = null

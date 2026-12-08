@@ -249,33 +249,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mutableMessage.value = "Обновление подписок завершено"
     }
 
-    fun removeSubscription(id: String) = store.update { it.copy(subscriptions = it.subscriptions.filterNot { sub -> sub.id == id },
-        servers = it.servers.filterNot { server -> server.subscriptionId == id }) }
+    fun removeSubscription(id: String) = store.update { current ->
+        val removedServerIds = current.servers.filter { it.subscriptionId == id }.map { it.id }.toSet()
+        current.copy(subscriptions = current.subscriptions.filterNot { sub -> sub.id == id },
+            servers = current.servers.filterNot { server -> server.subscriptionId == id },
+            healthSamples = current.healthSamples.filterNot { it.serverId in removedServerIds })
+    }
     fun toggleSubscription(id: String) = store.update { current -> current.copy(subscriptions = current.subscriptions.map {
         if (it.id == id) it.copy(autoRefresh = !it.autoRefresh) else it }) }
 
     fun removeGroup(id: String) = store.update { current ->
         val remaining = current.groups.filterNot { it.id == id }
+        val removedServerIds = current.servers.filter {
+            it.groupId == id || (it.groupId.isBlank() && it.subscriptionId == id)
+        }.map { it.id }.toSet()
         current.copy(groups = remaining,
             subscriptions = current.subscriptions.filterNot { sub -> sub.groupId == id || sub.id == id },
-            servers = current.servers.filterNot { server -> server.groupId == id },
+            servers = current.servers.filterNot { it.id in removedServerIds },
             qwdttConfigs = current.qwdttConfigs.filterNot { it.groupId == id },
+            healthSamples = current.healthSamples.filterNot { it.serverId in removedServerIds },
             selectedGroupId = if (current.selectedGroupId == id) remaining.firstOrNull()?.id else current.selectedGroupId)
     }
     fun toggleServer(id: String) = store.update { current -> current.copy(servers = current.servers.map {
         if (it.id == id) it.copy(enabled = !it.enabled) else it }) }
     fun setServerWeight(id: String, weight: Int) = store.update { current -> current.copy(servers = current.servers.map {
         if (it.id == id) it.copy(weight = weight.coerceIn(1, 10)) else it }) }
+    fun setServerCountry(id: String, code: String) = store.update { current -> current.copy(servers = current.servers.map {
+        if (it.id == id) it.copy(exitCountry = GeoIpRouting.normalize(code)) else it }) }
 
     fun pingServers(groupId: String? = null, silent: Boolean = false) = launchTask {
-        val servers = store.state.value.servers.filter { groupId == null || it.groupId == groupId || (it.groupId.isBlank() && it.subscriptionId == groupId) }
+        val snapshot = store.state.value
+        val servers = snapshot.servers.filter { groupId == null || it.groupId == groupId || (it.groupId.isBlank() && it.subscriptionId == groupId) }
         require(servers.isNotEmpty()) { "В группе нет серверов" }
         val connected = FlowRouteVpnService.status.value == VpnStatus.CONNECTED
-        val allEnabled = store.state.value.servers.filter { it.enabled }
-        val target = if (connected) servers.filter { it in allEnabled } else servers
+        val allEnabled = snapshot.probeServers()
+        val target = if (connected) servers.filter { server -> allEnabled.any { it.id == server.id } } else servers
+        require(target.isNotEmpty()) { "Включите серверы для проверки" }
         val delays = if (connected) {
-            val allDelays = XrayGateway.queryActiveLatencies(store.state.value)
-            target.map { server -> allDelays.getOrNull(allEnabled.indexOf(server)) ?: -1 }
+            val allDelays = XrayGateway.queryActiveLatencies(snapshot)
+            target.map { server -> allDelays.getOrNull(allEnabled.indexOfFirst { it.id == server.id }) ?: -1 }
         } else target.chunked(5).flatMap { chunk -> XrayGateway.ping(chunk.map { it.outbound }).getOrThrow() }
         val byId = target.mapIndexed { index, server -> server.id to delays.getOrNull(index) }.toMap()
         val now = System.currentTimeMillis()
