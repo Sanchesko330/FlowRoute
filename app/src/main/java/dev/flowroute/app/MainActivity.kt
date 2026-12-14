@@ -68,7 +68,7 @@ class MainActivity : ComponentActivity() {
                     traffic = traffic,
                     viewModel = viewModel,
                     onToggleVpn = {
-                        if (status == VpnStatus.CONNECTED || status == VpnStatus.CONNECTING) {
+                        if (status == VpnStatus.CONNECTED || status == VpnStatus.CONNECTING || status == VpnStatus.BLOCKED) {
                             FlowRouteVpnService.stop(context)
                         } else {
                             VpnService.prepare(context)?.let(vpnPermission::launch)
@@ -80,6 +80,23 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+        handleTileIntent(intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleTileIntent(intent)
+    }
+
+    private fun handleTileIntent(intent: android.content.Intent) {
+        if (!intent.getBooleanExtra(EXTRA_REQUEST_VPN_PERMISSION, false)) return
+        intent.removeExtra(EXTRA_REQUEST_VPN_PERMISSION)
+        VpnService.prepare(this)?.let(vpnPermission::launch)
+    }
+
+    companion object {
+        const val EXTRA_REQUEST_VPN_PERMISSION = "dev.flowroute.app.extra.REQUEST_VPN_PERMISSION"
     }
 }
 
@@ -275,6 +292,10 @@ private fun HomeScreen(
                             }) }
                         }
                     }
+                    if (state.settings.strategy == BalanceStrategy.GEOIP) {
+                        GeoIpStatusCard(state.activeServers().filter { it.enabled },
+                            RegionalDataManager.isGeoIpReady(LocalContext.current))
+                    }
                     if (state.settings.strategy in setOf(BalanceStrategy.MANUAL, BalanceStrategy.CHAIN)) {
                         val chainMode = state.settings.strategy == BalanceStrategy.CHAIN
                         val servers = state.activeServers().filter { it.enabled }
@@ -307,6 +328,9 @@ private fun HomeScreen(
                     }
                     SettingSwitch("Автоматический обход сбоев", "Исключать VLESS и включать резерв QWDTT", state.settings.autoFailover) { enabled ->
                         viewModel.updateSettings { it.copy(autoFailover = enabled) }
+                    }
+                    SettingSwitch("Блокировать трафик при обрыве VPN", "Если VLESS и QWDTT отказали, сохранить VPN и заблокировать его трафик до восстановления. Прямые маршруты и исключённые приложения не меняются", state.settings.blockTrafficOnFailure) { enabled ->
+                        viewModel.updateSettings { it.copy(blockTrafficOnFailure = enabled) }
                     }
                     SettingSwitch("Sticky session", "Один сервер для каждого приложения", state.settings.stickySessions) { enabled ->
                         viewModel.updateSettings { it.copy(stickySessions = enabled) }
@@ -615,6 +639,31 @@ private fun RuleDialog(servers: List<ServerNode>, groups: List<ServerGroup>, onD
         confirmButton = { TextButton(onClick = { onAdd(name, values, isIp, action, serverId, groupId) }, enabled = values.isNotBlank() && (action != RouteAction.SERVER || serverId != null)) { Text("Добавить") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
     )
+}
+
+@Composable
+private fun GeoIpStatusCard(servers: List<ServerNode>, databaseReady: Boolean) {
+    val countries = servers.mapNotNull { server ->
+        GeoIpRouting.normalize(server.exitCountry).takeIf { it.isNotEmpty() }
+    }.groupingBy { it }.eachCount().toSortedMap()
+    val withoutCountry = servers.count { GeoIpRouting.normalize(it.exitCountry).isEmpty() }
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = PanelLight),
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text("Выходы GeoIP", fontWeight = FontWeight.SemiBold)
+            Text(if (countries.isEmpty()) "Страны серверов пока не заданы" else countries.entries.joinToString(" · ") { "${it.key}: ${it.value}" },
+                color = Mint, style = MaterialTheme.typography.bodySmall)
+            if (withoutCountry > 0) Text("Без страны: $withoutCountry. Они не участвуют в географических пулах.",
+                color = SecondaryText, style = MaterialTheme.typography.bodySmall)
+            Text(if (databaseReady) "База GeoIP загружена и готова" else "База GeoIP будет загружена при подключении",
+                color = SecondaryText, style = MaterialTheme.typography.bodySmall)
+            Text("Страна выбирается по IP назначения, а не по скорости или сетевой близости. Если GeoIP-правило не сработало либо нет подходящего выхода, трафик идёт через общий балансировщик.",
+                color = SecondaryText, style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }
 
 @Composable

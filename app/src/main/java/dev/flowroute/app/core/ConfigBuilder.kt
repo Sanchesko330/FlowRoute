@@ -234,6 +234,26 @@ object ConfigBuilder {
         }
     }
 
+    fun buildBlocking(tunFd: Int): JsonObject = buildJsonObject {
+        put("log", buildJsonObject { put("loglevel", "warning") })
+        put("env", buildJsonObject { put("xray.tun.fd", tunFd.toString()) })
+        put("inbounds", JsonArray(listOf(buildJsonObject {
+            put("tag", "tun-in"); put("protocol", "tun"); put("port", 0)
+            put("settings", buildJsonObject { put("name", "FlowRoute"); put("mtu", 1500) })
+            put("sniffing", buildJsonObject {
+                put("enabled", true)
+                put("destOverride", JsonArray(listOf(JsonPrimitive("http"), JsonPrimitive("tls"), JsonPrimitive("quic"))))
+            })
+        })))
+        put("outbounds", JsonArray(listOf(
+            buildJsonObject { put("tag", "block"); put("protocol", "blackhole") },
+        )))
+        put("routing", buildJsonObject {
+            put("domainStrategy", "AsIs")
+            put("rules", JsonArray(listOf(rule(outbound = "block", network = "tcp,udp"))))
+        })
+    }
+
     private fun rule(outbound: String? = null, balancer: String? = null, domains: List<String>? = null,
         ip: List<String>? = null, port: String? = null, network: String? = null,
         inbound: List<String>? = null, process: List<String>? = null) = buildJsonObject {

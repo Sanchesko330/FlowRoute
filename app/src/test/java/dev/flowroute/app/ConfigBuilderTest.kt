@@ -505,6 +505,20 @@ class ConfigBuilderTest {
         assertTrue(config.getValue("routing").jsonObject.getValue("balancers").jsonArray.isEmpty())
     }
 
+    @Test
+    fun `blocking config routes all VPN traffic to blackhole`() {
+        val config = ConfigBuilder.buildBlocking(23)
+        assertEquals("23", config.getValue("env").jsonObject.getValue("xray.tun.fd").jsonPrimitive.content)
+        val outbounds = config.getValue("outbounds").jsonArray.map { it.jsonObject }
+        assertEquals(listOf("block"), outbounds.map { it.getValue("tag").jsonPrimitive.content })
+        assertEquals("blackhole", outbounds.single().getValue("protocol").jsonPrimitive.content)
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray
+        assertEquals(1, rules.size)
+        assertEquals("block", rules.single().jsonObject.getValue("outboundTag").jsonPrimitive.content)
+        assertEquals("tcp,udp", rules.single().jsonObject.getValue("network").jsonPrimitive.content)
+        assertTrue(!config.containsKey("metrics"))
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun `empty pool is rejected`() {
         ConfigBuilder.build(testState(), 1)

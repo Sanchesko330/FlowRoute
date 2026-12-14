@@ -53,7 +53,7 @@ internal fun ConnectionHero(
         targetValue = when (status) {
             VpnStatus.CONNECTED -> HeroMint
             VpnStatus.CONNECTING -> HeroBlue
-            VpnStatus.ERROR -> HeroError
+            VpnStatus.ERROR, VpnStatus.BLOCKED -> HeroError
             VpnStatus.DISCONNECTED -> HeroMint
         }, animationSpec = tween(700), label = "accent",
     )
@@ -103,6 +103,7 @@ internal fun ConnectionHero(
                             VpnStatus.CONNECTING -> "Устанавливаем маршруты"
                             VpnStatus.CONNECTED -> "Вы подключены"
                             VpnStatus.ERROR -> "Не удалось подключиться"
+                            VpnStatus.BLOCKED -> "Трафик VPN заблокирован"
                         }, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                         if (current == VpnStatus.CONNECTED) {
                             Text("${dev.flowroute.app.data.ruCount(activeServers, "сервер", "сервера", "серверов")} · ${dev.flowroute.app.data.ruCount(activeRules, "правило", "правила", "правил")}", color = Color(0xFF94A1B2), style = MaterialTheme.typography.bodyMedium,
@@ -122,13 +123,13 @@ internal fun ConnectionHero(
                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0B0F14)),
                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 0.dp),
                 ) {
-                    AnimatedContent(if (status == VpnStatus.CONNECTED) "Отключить" else if (status == VpnStatus.CONNECTING) "Подключение…" else "Подключить", label = "button") {
+                    AnimatedContent(if (status == VpnStatus.CONNECTED || status == VpnStatus.BLOCKED) "Отключить" else if (status == VpnStatus.CONNECTING) "Подключение…" else "Подключить", label = "button") {
                         Text(it, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                     }
                 }
                 if (qwdttAvailable) OutlinedButton(
                     onClick = onSwitchChannel,
-                    enabled = status == VpnStatus.CONNECTED,
+                    enabled = status != VpnStatus.CONNECTING && status != VpnStatus.BLOCKED,
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(50.dp),
                     shape = RoundedCornerShape(16.dp),
                 ) {

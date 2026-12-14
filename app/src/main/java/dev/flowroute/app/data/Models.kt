@@ -118,6 +118,7 @@ data class AppSettings(
     val regionDataUpdatedAt: Long = 0L,
     val ipv6Enabled: Boolean = false,
     val autoFailover: Boolean = true,
+    val blockTrafficOnFailure: Boolean = false,
     val stickySessions: Boolean = true,
     val subscriptionRefreshHours: Int = 6,
     val dnsProvider: DnsProvider = DnsProvider.CLOUDFLARE,
@@ -182,4 +183,4 @@ data class TrafficSample(
     val downloadBytesPerSecond: Long,
 )
 
-enum class VpnStatus { DISCONNECTED, CONNECTING, CONNECTED, ERROR }
+enum class VpnStatus { DISCONNECTED, CONNECTING, CONNECTED, BLOCKED, ERROR }
