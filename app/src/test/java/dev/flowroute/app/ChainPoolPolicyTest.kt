@@ -35,6 +35,33 @@ class ChainPoolPolicyTest {
     }
 
     @Test
+    fun `manual pool preserves selected entries without filling or rotation`() {
+        val servers = listOf("a", "b", "c", "exit").map { id ->
+            ServerNode(id, name = id, host = "$id.example", port = 443, outbound = JsonObject(emptyMap()))
+        }
+        val resolved = ChainPoolPolicy.resolve(AppSettings(
+            chainExitId = "exit",
+            chainEntryIds = listOf("b", "a"),
+            chainAutoRotate = false,
+        ), servers)
+        assertEquals(listOf("b", "a"), resolved.chainEntryIds)
+        assertEquals("exit", resolved.chainExitId)
+    }
+
+    @Test
+    fun `manual pool selects one entry when selection is empty`() {
+        val servers = listOf("a", "b", "exit").map { id ->
+            ServerNode(id, name = id, host = "$id.example", port = 443, outbound = JsonObject(emptyMap()))
+        }
+        val resolved = ChainPoolPolicy.resolve(AppSettings(
+            chainExitId = "exit",
+            chainAutoRotate = false,
+        ), servers)
+        assertEquals(1, resolved.chainEntryIds.size)
+        assertTrue(resolved.chainEntryIds.single() in listOf("a", "b"))
+    }
+
+    @Test
     fun `rotation never duplicates nodes and tolerates small pools`() {
         val next = ChainPoolPolicy.rotate(listOf("a", "b"), listOf("a", "b", "exit"), "exit", Random(7))
         assertEquals(2, next.size)

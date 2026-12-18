@@ -111,6 +111,8 @@ data class AppSettings(
     val manualServerId: String? = null,
     val chainExitId: String? = null,
     val chainEntryIds: List<String> = emptyList(),
+    val chainAutoRotate: Boolean = true,
+    val chainPreviousStrategy: BalanceStrategy = BalanceStrategy.ROUND_ROBIN,
     val appFilterEnabled: Boolean = false,
     val appFilterMode: AppFilterMode = AppFilterMode.EXCLUDE_SELECTED,
     val selectedApps: Set<String> = emptySet(),

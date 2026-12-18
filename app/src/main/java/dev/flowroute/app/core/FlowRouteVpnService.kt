@@ -185,7 +185,7 @@ class FlowRouteVpnService : VpnService() {
             delay(kotlin.random.Random.nextLong(3 * 60_000L, 7 * 60_000L))
             val state = (application as FlowRouteApp).store.state.value
             val settings = state.settings
-            if (settings.strategy != BalanceStrategy.CHAIN || status.value != VpnStatus.CONNECTED) continue
+            if (settings.strategy != BalanceStrategy.CHAIN || !settings.chainAutoRotate || status.value != VpnStatus.CONNECTED) continue
             val exitId = settings.chainExitId ?: continue
             val candidates = state.activeServers().filter {
                 it.enabled && (!settings.autoFailover || it.available != false)

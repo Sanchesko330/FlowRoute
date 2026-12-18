@@ -14,9 +14,13 @@ object ChainPoolPolicy {
         val retained = settings.chainEntryIds.distinct().mapNotNull { id ->
             availableEntries.firstOrNull { it.id == id }
         }.take(MAX_ENTRIES)
-        val missing = MAX_ENTRIES - retained.size
-        val additions = availableEntries.filter { entry -> retained.none { it.id == entry.id } }
-            .shuffled(Random(exit.id.hashCode())).take(missing)
+        val additions = if (settings.chainAutoRotate) {
+            val missing = MAX_ENTRIES - retained.size
+            availableEntries.filter { entry -> retained.none { it.id == entry.id } }
+                .shuffled(Random(exit.id.hashCode())).take(missing)
+        } else {
+            availableEntries.filter { entry -> retained.none { it.id == entry.id } }.take(if (retained.isEmpty()) 1 else 0)
+        }
         return settings.copy(chainExitId = exit.id, chainEntryIds = (retained + additions).map { it.id })
     }
 

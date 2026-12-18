@@ -203,6 +203,7 @@ private fun HomeScreen(
     val lastError by FlowRouteVpnService.lastError.collectAsStateWithLifecycle()
     val update by viewModel.update.collectAsStateWithLifecycle()
     var showDeploy by remember { mutableStateOf(false) }
+    var showAdvancedChain by remember { mutableStateOf(false) }
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { BrandHeader() }
         if (state.groups.isNotEmpty()) item {
@@ -296,35 +297,25 @@ private fun HomeScreen(
                         GeoIpStatusCard(state.activeServers().filter { it.enabled },
                             RegionalDataManager.isGeoIpReady(LocalContext.current))
                     }
-                    if (state.settings.strategy in setOf(BalanceStrategy.MANUAL, BalanceStrategy.CHAIN)) {
-                        val chainMode = state.settings.strategy == BalanceStrategy.CHAIN
+                    if (state.settings.strategy == BalanceStrategy.MANUAL) {
                         val servers = state.activeServers().filter { it.enabled }
-                        val selectedId = if (chainMode) state.settings.chainExitId else state.settings.manualServerId
                         var manualExpanded by remember { mutableStateOf(false) }
                         ExposedDropdownMenuBox(expanded = manualExpanded, onExpandedChange = { manualExpanded = it }) {
                             OutlinedTextField(
-                                value = servers.firstOrNull { it.id == selectedId }?.name ?: "Выберите сервер",
+                                value = servers.firstOrNull { it.id == state.settings.manualServerId }?.name ?: "Выберите сервер",
                                 onValueChange = {}, readOnly = true, label = { Text("Выходной сервер") },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(manualExpanded) },
                                 modifier = Modifier.menuAnchor().fillMaxWidth(),
                             )
                             ExposedDropdownMenu(expanded = manualExpanded, onDismissRequest = { manualExpanded = false }) {
                                 servers.forEach { server -> DropdownMenuItem(text = { Text(server.name) }, onClick = {
-                                    viewModel.updateSettings { settings ->
-                                        val updated = if (chainMode) settings.copy(chainExitId = server.id) else settings.copy(manualServerId = server.id)
-                                        if (chainMode) ChainPoolPolicy.resolve(updated, servers) else updated
-                                    }
+                                    viewModel.updateSettings { it.copy(manualServerId = server.id) }
                                     manualExpanded = false
                                 }) }
                             }
                         }
-                        Text(
-                            if (chainMode) "До 6 случайных входов передают трафик в фиксированный выход. Часть входов периодически меняется; Sticky отключён."
-                            else "Основной трафик идёт только через выбранный сервер",
-                            color = SecondaryText, style = MaterialTheme.typography.labelSmall,
-                        )
-                        if (chainMode && servers.size < 2) Text("Добавьте ещё один сервер для входа", color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.labelSmall)
+                        Text("Основной трафик идёт только через выбранный сервер",
+                            color = SecondaryText, style = MaterialTheme.typography.labelSmall)
                     }
                     SettingSwitch("Автоматический обход сбоев", "Исключать VLESS и включать резерв QWDTT", state.settings.autoFailover) { enabled ->
                         viewModel.updateSettings { it.copy(autoFailover = enabled) }
@@ -335,6 +326,15 @@ private fun HomeScreen(
                     SettingSwitch("Sticky session", "Один сервер для каждого приложения", state.settings.stickySessions) { enabled ->
                         viewModel.updateSettings { it.copy(stickySessions = enabled) }
                     }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+                    Text("Дополнительно", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    OutlinedButton(onClick = { showAdvancedChain = true }, enabled = activeGroup != null, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.AccountTree, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (state.settings.strategy == BalanceStrategy.CHAIN) "Цепочка серверов · включена" else "Цепочка серверов")
+                    }
+                    Text("Несколько входов → один фиксированный выход. Применяется при следующем подключении",
+                        color = SecondaryText, style = MaterialTheme.typography.labelSmall)
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
                     Text("DNS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     var dnsExpanded by remember { mutableStateOf(false) }
@@ -383,6 +383,15 @@ private fun HomeScreen(
     }
     UpdateDialog(update, viewModel::installUpdate, viewModel::dismissUpdate)
     if (showDeploy && activeGroup != null) QwdttDeployDialog(activeGroup.id, viewModel) { showDeploy = false }
+    if (showAdvancedChain && activeGroup != null) AdvancedChainDialog(
+        settings = state.settings,
+        servers = state.activeServers(),
+        onDismiss = { showAdvancedChain = false },
+        onSave = { settings ->
+            viewModel.updateSettings { settings }
+            showAdvancedChain = false
+        },
+    )
 }
 
 @Composable
