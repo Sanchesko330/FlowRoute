@@ -697,4 +697,124 @@ class ConfigBuilderTest {
             it.jsonObject["tag"]?.jsonPrimitive?.content?.startsWith("prof-") == true
         })
     }
+
+    private fun wgConfig(id: String = "wg1") = WireGuardConfig(
+        id = id,
+        name = "WG $id",
+        secretKey = "yK1U2tX9Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5=",
+        address = "10.6.0.2/32",
+        peers = listOf(WireGuardPeer(publicKey = "peerPublicKey==", endpoint = "wg.example.com:51820")),
+    )
+
+    private fun wgState(
+        parts: List<ProfilePart>,
+        wireguardConfigs: List<WireGuardConfig> = listOf(wgConfig()),
+    ) = testState(
+        servers = listOf(server("a"), server("b")),
+        settings = AppSettings(
+            profilesEnabled = true,
+            profiles = listOf(RoutingProfile("p1", "Test profile", parts)),
+            appProfiles = mapOf("com.example.app" to "p1"),
+            wireguardConfigs = wireguardConfigs,
+        ),
+    )
+
+    @Test
+    fun `wireguard part routes app to wireguard outbound`() {
+        val config = ConfigBuilder.build(
+            wgState(listOf(ProfilePart(ProfilePartType.WIREGUARD, "wg1"))), 1,
+            mapOf("com.example.app" to 10123),
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("wg-wg1", profileRule.getValue("outboundTag").jsonPrimitive.content)
+        val wg = config.getValue("outbounds").jsonArray.map { it.jsonObject }
+            .single { it["tag"]?.jsonPrimitive?.content == "wg-wg1" }
+        assertEquals("wireguard", wg.getValue("protocol").jsonPrimitive.content)
+        val settings = wg.getValue("settings").jsonObject
+        assertEquals("10.6.0.2/32", settings.getValue("address").jsonArray.single().jsonPrimitive.content)
+        assertEquals("yK1U2tX9Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5Z5=",
+            settings.getValue("secretKey").jsonPrimitive.content)
+        assertEquals("wg.example.com:51820",
+            settings.getValue("peers").jsonArray.single().jsonObject.getValue("endpoint").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `wireguard as middle chain hop dials through previous outbound`() {
+        val config = ConfigBuilder.build(
+            wgState(listOf(
+                ProfilePart(ProfilePartType.SERVER, "a"),
+                ProfilePart(ProfilePartType.WIREGUARD, "wg1"),
+            )), 1, mapOf("com.example.app" to 10123),
+        )
+        val outbounds = config.getValue("outbounds").jsonArray.map { it.jsonObject }
+        val hop = outbounds.single { it["tag"]?.jsonPrimitive?.content == "prof-p1-2" }
+        assertEquals("wireguard", hop.getValue("protocol").jsonPrimitive.content)
+        assertEquals("proxy-a",
+            hop.getValue("streamSettings").jsonObject.getValue("sockopt").jsonObject.getValue("dialerProxy").jsonPrimitive.content)
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("prof-p1-2", profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `wireguard as first chain hop is used as dialer by next outbound`() {
+        val config = ConfigBuilder.build(
+            wgState(listOf(
+                ProfilePart(ProfilePartType.WIREGUARD, "wg1"),
+                ProfilePart(ProfilePartType.SERVER, "b"),
+            )), 1, mapOf("com.example.app" to 10123),
+        )
+        val outbounds = config.getValue("outbounds").jsonArray.map { it.jsonObject }
+        assertTrue(outbounds.any { it["tag"]?.jsonPrimitive?.content == "wg-wg1" && it["protocol"]?.jsonPrimitive?.content == "wireguard" })
+        val hop = outbounds.single { it["tag"]?.jsonPrimitive?.content == "prof-p1-2" }
+        assertEquals("wg-wg1",
+            hop.getValue("streamSettings").jsonObject.getValue("sockopt").jsonObject.getValue("dialerProxy").jsonPrimitive.content)
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("prof-p1-2", profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `wireguard part without config blocks app`() {
+        val config = ConfigBuilder.build(
+            wgState(listOf(ProfilePart(ProfilePartType.WIREGUARD, "nope")), wireguardConfigs = emptyList()),
+            1, mapOf("com.example.app" to 10123),
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("block", profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `incomplete wireguard config blocks app`() {
+        val config = ConfigBuilder.build(
+            wgState(listOf(ProfilePart(ProfilePartType.WIREGUARD, "wg1")),
+                wireguardConfigs = listOf(wgConfig().copy(peers = emptyList()))),
+            1, mapOf("com.example.app" to 10123),
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("block", profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `shared wireguard config emits single outbound for two profiles`() {
+        val state = testState(
+            servers = listOf(server("a")),
+            settings = AppSettings(
+                profilesEnabled = true,
+                profiles = listOf(
+                    RoutingProfile("p1", "P1", listOf(ProfilePart(ProfilePartType.WIREGUARD, "wg1"))),
+                    RoutingProfile("p2", "P2", listOf(ProfilePart(ProfilePartType.WIREGUARD, "wg1"))),
+                ),
+                appProfiles = mapOf("app.one" to "p1", "app.two" to "p2"),
+                wireguardConfigs = listOf(wgConfig()),
+            ),
+        )
+        val config = ConfigBuilder.build(state, 1, mapOf("app.one" to 10123, "app.two" to 20123))
+        val wgCount = config.getValue("outbounds").jsonArray.map { it.jsonObject }
+            .count { it["tag"]?.jsonPrimitive?.content == "wg-wg1" }
+        assertEquals(1, wgCount)
+    }
 }

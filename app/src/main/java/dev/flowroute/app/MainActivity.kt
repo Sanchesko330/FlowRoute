@@ -205,6 +205,7 @@ private fun HomeScreen(
     var showDeploy by remember { mutableStateOf(false) }
     var showAdvancedChain by remember { mutableStateOf(false) }
     var showProfiles by remember { mutableStateOf(false) }
+    var showWireGuard by remember { mutableStateOf(false) }
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { BrandHeader() }
         if (state.groups.isNotEmpty()) item {
@@ -341,8 +342,14 @@ private fun HomeScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(if (state.settings.profilesEnabled) "Профили · включены" else "Профили")
                     }
-                    Text("Per-app маршруты: каждому приложению — своя цепочка QWDTT/VLESS. Приложения без профиля обходят VPN",
+                    Text("Per-app маршруты: каждому приложению — своя цепочка QWDTT/VLESS/WireGuard. Приложения без профиля обходят VPN",
                         color = SecondaryText, style = MaterialTheme.typography.labelSmall)
+                    OutlinedButton(onClick = { showWireGuard = true }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Security, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (state.settings.wireguardConfigs.isEmpty()) "WireGuard" else "WireGuard · ${state.settings.wireguardConfigs.size}")
+                    }
+                    Text("Конфиги WireGuard — звенья цепочек в профилях", color = SecondaryText, style = MaterialTheme.typography.labelSmall)
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
                     Text("DNS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     var dnsExpanded by remember { mutableStateOf(false) }
@@ -404,10 +411,17 @@ private fun HomeScreen(
         settings = state.settings,
         groups = state.groups,
         servers = state.servers,
+        wireguardConfigs = state.settings.wireguardConfigs,
         onDismiss = { showProfiles = false },
         onSetEnabled = { enabled -> viewModel.updateSettings { it.copy(profilesEnabled = enabled) } },
         onSaveProfile = viewModel::saveProfile,
         onDeleteProfile = viewModel::deleteProfile,
+    )
+    if (showWireGuard) WireGuardDialog(
+        configs = state.settings.wireguardConfigs,
+        onDismiss = { showWireGuard = false },
+        onSave = viewModel::saveWireGuardConfig,
+        onDelete = viewModel::deleteWireGuardConfig,
     )
 }
 

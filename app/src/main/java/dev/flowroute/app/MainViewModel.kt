@@ -332,6 +332,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else current.appProfiles + (packageName to profileId))
     }
 
+    fun saveWireGuardConfig(config: WireGuardConfig) = store.update { current ->
+        val configs = current.settings.wireguardConfigs
+        current.copy(settings = current.settings.copy(
+            wireguardConfigs = if (configs.any { it.id == config.id }) configs.map { if (it.id == config.id) config else it }
+                else configs + config,
+        ))
+    }
+
+    fun deleteWireGuardConfig(id: String) = updateSettings { it.copy(wireguardConfigs = it.wireguardConfigs.filterNot { c -> c.id == id }) }
+
     fun applyRecommendedRouting(notify: Boolean = true) {
         val context = getApplication<Application>()
         val installed = context.packageManager.getInstalledApplications(0)

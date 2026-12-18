@@ -49,6 +49,7 @@ import dev.flowroute.app.data.AppSettings
 import dev.flowroute.app.data.ProfilePart
 import dev.flowroute.app.data.ProfilePartType
 import dev.flowroute.app.data.RoutingProfile
+import dev.flowroute.app.data.WireGuardConfig
 import dev.flowroute.app.data.ServerGroup
 import dev.flowroute.app.data.ServerNode
 import java.util.UUID
@@ -58,6 +59,7 @@ fun ProfilesDialog(
     settings: AppSettings,
     groups: List<ServerGroup>,
     servers: List<ServerNode>,
+    wireguardConfigs: List<WireGuardConfig>,
     onDismiss: () -> Unit,
     onSetEnabled: (Boolean) -> Unit,
     onSaveProfile: (RoutingProfile) -> Unit,
@@ -95,7 +97,7 @@ fun ProfilesDialog(
                             Column(Modifier.weight(1f)) {
                                 Text(profile.name, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    profile.parts.joinToString(" → ") { partLabel(it, groups, servers) },
+                                    profile.parts.joinToString(" → ") { partLabel(it, groups, servers, wireguardConfigs) },
                                     color = Mint,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
@@ -118,6 +120,7 @@ fun ProfilesDialog(
         initial = editing,
         groups = groups,
         servers = servers,
+        wireguardConfigs = wireguardConfigs,
         onDismiss = { showEditor = false },
         onSave = { profile -> onSaveProfile(profile); showEditor = false },
     )
@@ -128,6 +131,7 @@ fun ProfileEditorDialog(
     initial: RoutingProfile?,
     groups: List<ServerGroup>,
     servers: List<ServerNode>,
+    wireguardConfigs: List<WireGuardConfig>,
     onDismiss: () -> Unit,
     onSave: (RoutingProfile) -> Unit,
 ) {
@@ -153,7 +157,11 @@ fun ProfileEditorDialog(
                             Text(part.type.title, fontWeight = FontWeight.Medium)
                             if (part.type != ProfilePartType.QWDTT) PartTargetDropdown(
                                 part = part,
-                                options = if (part.type == ProfilePartType.SERVER) servers.map { it.id to it.name } else groups.map { it.id to it.name },
+                                options = when (part.type) {
+                                    ProfilePartType.SERVER -> servers.map { it.id to it.name }
+                                    ProfilePartType.WIREGUARD -> wireguardConfigs.map { it.id to it.name }
+                                    else -> groups.map { it.id to it.name }
+                                },
                                 onPick = { id -> parts = parts.toMutableList().also { list -> list[index] = part.copy(id = id) } },
                             )
                         }
@@ -217,8 +225,9 @@ private fun PartTargetDropdown(part: ProfilePart, options: List<Pair<String, Str
     }
 }
 
-private fun partLabel(part: ProfilePart, groups: List<ServerGroup>, servers: List<ServerNode>): String = when (part.type) {
+private fun partLabel(part: ProfilePart, groups: List<ServerGroup>, servers: List<ServerNode>, wireguardConfigs: List<WireGuardConfig>): String = when (part.type) {
     ProfilePartType.QWDTT -> "QWDTT"
     ProfilePartType.SERVER -> servers.firstOrNull { it.id == part.id }?.name ?: "сервер не найден"
+    ProfilePartType.WIREGUARD -> wireguardConfigs.firstOrNull { it.id == part.id }?.name ?: "конфиг не найден"
     ProfilePartType.GROUP -> groups.firstOrNull { it.id == part.id }?.name ?: "группа не найдена"
 }

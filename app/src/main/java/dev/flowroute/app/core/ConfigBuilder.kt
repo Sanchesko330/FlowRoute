@@ -104,9 +104,40 @@ object ConfigBuilder {
             fun groupMembers(groupId: String) = enabled.filter {
                 it.groupId == groupId || (it.groupId.isBlank() && it.subscriptionId == groupId)
             }
+            val wgConfigs = state.settings.wireguardConfigs
+            fun configValid(config: WireGuardConfig): Boolean {
+                val peer = config.peers.firstOrNull() ?: return false
+                return config.secretKey.isNotBlank() && peer.publicKey.isNotBlank() && peer.endpoint.isNotBlank()
+            }
+            fun wgOutbound(config: WireGuardConfig, tag: String): JsonObject = buildJsonObject {
+                put("tag", JsonPrimitive(tag))
+                put("protocol", "wireguard")
+                put("settings", buildJsonObject {
+                    put("secretKey", JsonPrimitive(config.secretKey))
+                    if (config.address.isNotBlank()) put("address", JsonArray(listOf(JsonPrimitive(config.address))))
+                    if (config.mtu > 0) put("mtu", JsonPrimitive(config.mtu))
+                    if (config.reserved.size == 3) put("reserved", JsonArray(config.reserved.map { JsonPrimitive(it) }))
+                    put("peers", JsonArray(listOf(buildJsonObject {
+                        val peer = config.peers.first()
+                        put("publicKey", JsonPrimitive(peer.publicKey))
+                        put("endpoint", JsonPrimitive(peer.endpoint))
+                        if (peer.preSharedKey.isNotBlank()) put("preSharedKey", JsonPrimitive(peer.preSharedKey))
+                        if (peer.keepAlive > 0) put("keepAlive", JsonPrimitive(peer.keepAlive))
+                        if (peer.allowedIPs.isNotEmpty()) put("allowedIPs", JsonArray(peer.allowedIPs.map { JsonPrimitive(it) }))
+                    })))
+                })
+            }
+            fun partOutbound(part: ProfilePart): JsonObject? = when (part.type) {
+                ProfilePartType.SERVER -> serverById[part.id]?.outbound
+                ProfilePartType.WIREGUARD -> wgConfigs.firstOrNull { it.id == part.id }
+                    ?.takeIf(::configValid)?.let { wgOutbound(it, "wg-${part.id}") }
+                else -> null
+            }
+            val addedOutboundTags = mutableSetOf<String>()
             fun partAvailable(part: ProfilePart): Boolean = when (part.type) {
                 ProfilePartType.QWDTT -> qwdttPort != null
                 ProfilePartType.SERVER -> serverById[part.id]?.let { !state.settings.autoFailover || it.available != false } == true
+                ProfilePartType.WIREGUARD -> wgConfigs.firstOrNull { it.id == part.id }?.let(::configValid) == true
                 ProfilePartType.GROUP -> groupMembers(part.id).let { members ->
                     members.isNotEmpty() && (!state.settings.autoFailover || members.any { it.available != false })
                 }
@@ -125,6 +156,12 @@ object ConfigBuilder {
                     when (part.type) {
                         ProfilePartType.QWDTT -> QWDDT_TAG to null
                         ProfilePartType.SERVER -> "proxy-${part.id}" to null
+                        ProfilePartType.WIREGUARD -> {
+                            val config = wgConfigs.first { it.id == part.id }
+                            val tag = "wg-${part.id}"
+                            if (addedOutboundTags.add(tag)) profileOutbounds.add(wgOutbound(config, tag))
+                            tag to null
+                        }
                         ProfilePartType.GROUP -> null to "$GROUP_BALANCER_PREFIX${part.id}"
                     }
                 } else if (parts.any { it.type == ProfilePartType.GROUP } ||
@@ -133,9 +170,19 @@ object ConfigBuilder {
                     // В цепочке v1: группы не поддержаны (dialerProxy требует конкретный outbound), QWDTT только первым звеном.
                     "block" to null
                 } else {
-                    var prevTag = if (parts[0].type == ProfilePartType.QWDTT) QWDDT_TAG else "proxy-${parts[0].id}"
+                    var prevTag = when (parts[0].type) {
+                        ProfilePartType.QWDTT -> QWDDT_TAG
+                        ProfilePartType.WIREGUARD -> {
+                            val tag = "wg-${parts[0].id}"
+                            wgConfigs.firstOrNull { it.id == parts[0].id }?.let { config ->
+                                if (addedOutboundTags.add(tag)) profileOutbounds.add(wgOutbound(config, tag))
+                            }
+                            tag
+                        }
+                        else -> "proxy-${parts[0].id}"
+                    }
                     for (k in 1 until parts.size) {
-                        val base = serverById[parts[k].id]?.outbound ?: return@resolveTarget "block" to null
+                        val base = partOutbound(parts[k]) ?: return@resolveTarget "block" to null
                         val stream = base["streamSettings"]?.jsonObject ?: JsonObject(emptyMap())
                         val sockopt = stream["sockopt"]?.jsonObject ?: JsonObject(emptyMap())
                         val chained = JsonObject(stream.toMutableMap().apply {

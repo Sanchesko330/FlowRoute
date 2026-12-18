@@ -73,6 +73,7 @@ enum class RouteAction(val title: String) {
 enum class ProfilePartType(val title: String) {
     QWDTT("QWDTT"),
     SERVER("VLESS-сервер"),
+    WIREGUARD("WireGuard"),
     GROUP("Группа серверов"),
 }
 
@@ -87,6 +88,26 @@ data class RoutingProfile(
     val id: String,
     val name: String,
     val parts: List<ProfilePart> = emptyList(),
+)
+
+@Serializable
+data class WireGuardPeer(
+    val publicKey: String = "",
+    val endpoint: String = "",
+    val preSharedKey: String = "",
+    val keepAlive: Int = 0,
+    val allowedIPs: List<String> = emptyList(),
+)
+
+@Serializable
+data class WireGuardConfig(
+    val id: String,
+    val name: String,
+    val secretKey: String = "",
+    val address: String = "",
+    val mtu: Int = 0,
+    val reserved: List<Int> = emptyList(),
+    val peers: List<WireGuardPeer> = emptyList(),
 )
 
 @Serializable
@@ -138,6 +159,7 @@ data class AppSettings(
     val profilesEnabled: Boolean = false,
     val profiles: List<RoutingProfile> = emptyList(),
     val appProfiles: Map<String, String> = emptyMap(),
+    val wireguardConfigs: List<WireGuardConfig> = emptyList(),
     val regionProfile: RegionRouteProfile = RegionRouteProfile.ALL_VPN,
     val regionDataUpdatedAt: Long = 0L,
     val ipv6Enabled: Boolean = false,
