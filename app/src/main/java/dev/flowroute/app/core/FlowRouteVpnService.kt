@@ -76,6 +76,8 @@ class FlowRouteVpnService : VpnService() {
         settings.appFilterEnabled(channel).toString(),
         settings.appFilterMode(channel).name,
         settings.selectedApps(channel).sorted().joinToString(","),
+        settings.profilesEnabled.toString(),
+        settings.appProfiles.keys.sorted().joinToString(","),
         dnsServers(settings).joinToString(","),
     ).joinToString("|")
 
@@ -108,7 +110,14 @@ class FlowRouteVpnService : VpnService() {
             .addDisallowedApplication(packageName)
         dnsServers(settings).forEach(builder::addDnsServer)
         if (settings.ipv6Enabled) builder.addAddress("fdfe:dcba:9876::2", 126).addRoute("::", 0)
-        if (settings.appFilterEnabled(channel)) settings.selectedApps(channel).forEach { app ->
+        if (settings.profilesEnabled) {
+            // Профили: в туннель попадают только приложения с назначенным профилем; остальные идут мимо VPN (дефолтный профиль).
+            var allowed = 0
+            settings.appProfiles.keys.forEach { app ->
+                if (runCatching { builder.addAllowedApplication(app) }.isSuccess) allowed++
+            }
+            if (allowed == 0) error("Нет установленных приложений с назначенным профилем")
+        } else if (settings.appFilterEnabled(channel)) settings.selectedApps(channel).forEach { app ->
             runCatching { when (settings.appFilterMode(channel)) {
                 AppFilterMode.EXCLUDE_SELECTED -> builder.addDisallowedApplication(app)
                 AppFilterMode.INCLUDE_SELECTED -> builder.addAllowedApplication(app)
@@ -140,6 +149,10 @@ class FlowRouteVpnService : VpnService() {
                 current.copy(settings = ChainPoolPolicy.resolve(current.settings, current.activeServers()))
             }
             val state = store.state.value
+            if (FailoverPolicy.needsQwdttForProfiles(state) && QwdttEngine.activeSocksPort == null) {
+                // Профилям нужен канал QWDTT: поднимаем его по конфигу активной группы; при неудаче такое звено будет заблокировано.
+                state.activeGroup()?.id?.let { groupId -> runCatching { activateFallback(groupId) } }
+            }
             activeChannelQwdtt = state.activeGroup()?.qwdttOnly == true || QwdttEngine.activeSocksPort != null
             val channel = if (activeChannelQwdtt) RoutingChannel.QWDTT else RoutingChannel.VLESS
             ensureCoreData(state.settings, channel)
@@ -149,7 +162,7 @@ class FlowRouteVpnService : VpnService() {
             if (state.activeGroup()?.qwdttOnly == true && !activateFallback(state.activeGroup()!!.id)) {
                 error("Не удалось запустить QWDTT")
             }
-            val processUids = if (state.settings.stickySessions) packageManager.getInstalledApplications(0)
+            val processUids = if (state.settings.stickySessions || state.settings.profilesEnabled) packageManager.getInstalledApplications(0)
                 .filter { it.packageName != packageName }.associate { it.packageName to it.uid } else emptyMap()
             val assetPath = coreAssetPath(state.settings, channel)
             XrayGateway.start(ConfigBuilder.build(state, tunnel!!.fd, processUids, assetPath, QwdttEngine.activeSocksPort)).getOrThrow()
@@ -210,7 +223,7 @@ class FlowRouteVpnService : VpnService() {
                 val group = state.activeGroup()
                 if (group?.qwdttOnly == true && QwdttEngine.activeSocksPort == null) requestFallback(group.id)
                 else {
-                    if (!state.settings.autoFailover && group?.qwdttOnly != true) QwdttEngine.stop()
+                    if (!state.settings.autoFailover && group?.qwdttOnly != true && !FailoverPolicy.needsQwdttForProfiles(state)) QwdttEngine.stop()
                     restartCoreForFailover()
                 }
             }
@@ -247,7 +260,7 @@ class FlowRouteVpnService : VpnService() {
                 }
             } else activeTunnel
             XrayGateway.prepareDns(this, state.settings.dnsProvider)
-            val processUids = if (state.settings.stickySessions) packageManager.getInstalledApplications(0)
+            val processUids = if (state.settings.stickySessions || state.settings.profilesEnabled) packageManager.getInstalledApplications(0)
                 .filter { it.packageName != packageName }.associate { it.packageName to it.uid } else emptyMap()
             val assetPath = coreAssetPath(state.settings, channel)
             XrayGateway.start(ConfigBuilder.build(state, nextTunnel.fd, processUids, assetPath, qwdttPort)).getOrThrow()
@@ -434,7 +447,7 @@ class FlowRouteVpnService : VpnService() {
                     val channel = if (qwdttPort != null) RoutingChannel.QWDTT else RoutingChannel.VLESS
                     ensureCoreData(state.settings, channel)
                     XrayGateway.prepareDns(this, state.settings.dnsProvider)
-                    val processUids = if (state.settings.stickySessions) packageManager.getInstalledApplications(0)
+                    val processUids = if (state.settings.stickySessions || state.settings.profilesEnabled) packageManager.getInstalledApplications(0)
                         .filter { it.packageName != packageName }.associate { it.packageName to it.uid } else emptyMap()
                     XrayGateway.stop()
                     XrayGateway.start(ConfigBuilder.build(state, activeTunnel.fd, processUids,

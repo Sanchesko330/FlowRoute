@@ -523,4 +523,178 @@ class ConfigBuilderTest {
     fun `empty pool is rejected`() {
         ConfigBuilder.build(testState(), 1)
     }
+
+    private fun profileState(
+        parts: List<ProfilePart>,
+        servers: List<ServerNode> = listOf(server("a"), server("b")),
+        profileId: String = "p1",
+    ) = testState(
+        servers = servers,
+        settings = AppSettings(
+            profilesEnabled = true,
+            profiles = listOf(RoutingProfile(profileId, "Test profile", parts)),
+            appProfiles = mapOf("com.example.app" to profileId),
+        ),
+    )
+
+    @Test
+    fun `profile with single qwdtt part routes app to qwdtt socks`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(ProfilePart(ProfilePartType.QWDTT))), 1,
+            mapOf("com.example.app" to 10123), qwdttPort = 49500,
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals(ConfigBuilder.QWDDT_TAG, profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `profile with single server part routes app to that server`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(ProfilePart(ProfilePartType.SERVER, "b"))), 1,
+            mapOf("com.example.app" to 10123),
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("proxy-b", profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `profile with group part routes app to group balancer`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(ProfilePart(ProfilePartType.GROUP, "g"))), 1,
+            mapOf("com.example.app" to 10123),
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("flow-group-g", profileRule.getValue("balancerTag").jsonPrimitive.content)
+        val balancers = config.getValue("routing").jsonObject.getValue("balancers").jsonArray.map { it.jsonObject }
+        assertTrue(balancers.any { it["tag"]?.jsonPrimitive?.content == "flow-group-g" })
+    }
+
+    @Test
+    fun `profile chain qwdtt then servers builds dialerProxy chain`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(
+                ProfilePart(ProfilePartType.QWDTT),
+                ProfilePart(ProfilePartType.SERVER, "a"),
+                ProfilePart(ProfilePartType.SERVER, "b"),
+            )), 1, mapOf("com.example.app" to 10123), qwdttPort = 49500,
+        )
+        val outbounds = config.getValue("outbounds").jsonArray.map { it.jsonObject }
+        val w2 = outbounds.single { it["tag"]?.jsonPrimitive?.content == "prof-p1-2" }
+        val w3 = outbounds.single { it["tag"]?.jsonPrimitive?.content == "prof-p1-3" }
+        assertEquals(ConfigBuilder.QWDDT_TAG,
+            w2.getValue("streamSettings").jsonObject.getValue("sockopt").jsonObject.getValue("dialerProxy").jsonPrimitive.content)
+        assertEquals("prof-p1-2",
+            w3.getValue("streamSettings").jsonObject.getValue("sockopt").jsonObject.getValue("dialerProxy").jsonPrimitive.content)
+        assertEquals("b.example.com",
+            w3.getValue("settings").jsonObject.getValue("vnext").jsonArray.single().jsonObject.getValue("address").jsonPrimitive.content)
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("prof-p1-3", profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `profile chain of two servers links them and routes app to exit`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(
+                ProfilePart(ProfilePartType.SERVER, "a"),
+                ProfilePart(ProfilePartType.SERVER, "b"),
+            )), 1, mapOf("com.example.app" to 10123),
+        )
+        val outbounds = config.getValue("outbounds").jsonArray.map { it.jsonObject }
+        val w2 = outbounds.single { it["tag"]?.jsonPrimitive?.content == "prof-p1-2" }
+        assertEquals("proxy-a",
+            w2.getValue("streamSettings").jsonObject.getValue("sockopt").jsonObject.getValue("dialerProxy").jsonPrimitive.content)
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("prof-p1-2", profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `profile chain containing group is blocked`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(
+                ProfilePart(ProfilePartType.SERVER, "a"),
+                ProfilePart(ProfilePartType.GROUP, "g"),
+            )), 1, mapOf("com.example.app" to 10123),
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("block", profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `profile chain with qwdtt not first is blocked`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(
+                ProfilePart(ProfilePartType.SERVER, "a"),
+                ProfilePart(ProfilePartType.QWDTT),
+                ProfilePart(ProfilePartType.SERVER, "b"),
+            )), 1, mapOf("com.example.app" to 10123), qwdttPort = 49500,
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("block", profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `profile with unavailable server part is blocked`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(ProfilePart(ProfilePartType.SERVER, "a")),
+                servers = listOf(server("a").copy(available = false), server("b"))),
+            1, mapOf("com.example.app" to 10123),
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("block", profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `profile qwdtt part blocked when qwdtt not running`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(ProfilePart(ProfilePartType.QWDTT))), 1,
+            mapOf("com.example.app" to 10123), qwdttPort = null,
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals("block", profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `profiles mode disables sticky per-app hashing`() {
+        val state = testState(
+            servers = listOf(server("a"), server("b")),
+            settings = AppSettings(profilesEnabled = true, profiles = emptyList(), appProfiles = emptyMap()),
+        )
+        val config = ConfigBuilder.build(state, 1, mapOf("com.example.app" to 10123, "other.app" to 20123))
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        assertTrue(rules.none { it["process"] != null })
+    }
+
+    @Test
+    fun `assigned app without uid gets no rule`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(ProfilePart(ProfilePartType.SERVER, "a"))), 1, emptyMap(),
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        assertTrue(rules.none { it["process"] != null })
+    }
+
+    @Test
+    fun `profiles ignored when disabled`() {
+        val state = testState(
+            servers = listOf(server("a")),
+            settings = AppSettings(
+                profilesEnabled = false,
+                profiles = listOf(RoutingProfile("p1", "S", listOf(ProfilePart(ProfilePartType.SERVER, "a")))),
+                appProfiles = mapOf("com.example.app" to "p1"),
+            ),
+        )
+        val config = ConfigBuilder.build(state, 1, mapOf("com.example.app" to 10123))
+        assertTrue(config.getValue("outbounds").jsonArray.none {
+            it.jsonObject["tag"]?.jsonPrimitive?.content?.startsWith("prof-") == true
+        })
+    }
 }

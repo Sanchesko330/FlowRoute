@@ -70,6 +70,25 @@ enum class RouteAction(val title: String) {
     BALANCE("Балансировать"), DIRECT("Напрямую"), BLOCK("Блокировать"), SERVER("Конкретный сервер"),
 }
 
+enum class ProfilePartType(val title: String) {
+    QWDTT("QWDTT"),
+    SERVER("VLESS-сервер"),
+    GROUP("Группа серверов"),
+}
+
+@Serializable
+data class ProfilePart(
+    val type: ProfilePartType,
+    val id: String = "",
+)
+
+@Serializable
+data class RoutingProfile(
+    val id: String,
+    val name: String,
+    val parts: List<ProfilePart> = emptyList(),
+)
+
 @Serializable
 data class RouteRule(
     val id: String,
@@ -116,6 +135,9 @@ data class AppSettings(
     val appFilterEnabled: Boolean = false,
     val appFilterMode: AppFilterMode = AppFilterMode.EXCLUDE_SELECTED,
     val selectedApps: Set<String> = emptySet(),
+    val profilesEnabled: Boolean = false,
+    val profiles: List<RoutingProfile> = emptyList(),
+    val appProfiles: Map<String, String> = emptyMap(),
     val regionProfile: RegionRouteProfile = RegionRouteProfile.ALL_VPN,
     val regionDataUpdatedAt: Long = 0L,
     val ipv6Enabled: Boolean = false,

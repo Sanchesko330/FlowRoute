@@ -30,7 +30,11 @@ object FailoverPolicy {
             }
     }
 
+    fun needsQwdttForProfiles(state: AppState): Boolean = state.settings.profilesEnabled &&
+        state.settings.profiles.any { p -> p.parts.any { it.type == ProfilePartType.QWDTT } }
+
     fun shouldStopQwdtt(state: AppState, runningConfigId: String): Boolean {
+        if (needsQwdttForProfiles(state)) return false
         val group = state.activeGroup()
         val expected = state.qwdttConfigs.firstOrNull { it.groupId == group?.id }
         return expected == null || expected.id != runningConfigId ||

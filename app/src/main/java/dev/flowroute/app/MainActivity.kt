@@ -35,11 +35,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.flowroute.app.core.FlowRouteVpnService
 import dev.flowroute.app.data.*
 
-private val Ink = Color(0xFF0B0F14)
-private val Panel = Color(0xFF141A22)
-private val PanelLight = Color(0xFF1B232E)
-private val Mint = Color(0xFF77E6B6)
-private val SecondaryText = Color(0xFF94A1B2)
+internal val Ink = Color(0xFF0B0F14)
+internal val Panel = Color(0xFF141A22)
+internal val PanelLight = Color(0xFF1B232E)
+internal val Mint = Color(0xFF77E6B6)
+internal val SecondaryText = Color(0xFF94A1B2)
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -204,6 +204,7 @@ private fun HomeScreen(
     val update by viewModel.update.collectAsStateWithLifecycle()
     var showDeploy by remember { mutableStateOf(false) }
     var showAdvancedChain by remember { mutableStateOf(false) }
+    var showProfiles by remember { mutableStateOf(false) }
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { BrandHeader() }
         if (state.groups.isNotEmpty()) item {
@@ -229,7 +230,7 @@ private fun HomeScreen(
         }
         item {
             ConnectionHero(status, active, state.routes.count { it.enabled }, onToggleVpn,
-                canConnect = active > 0 ||
+                canConnect = active > 0 || state.settings.profilesEnabled ||
                     (activeGroup?.qwdttOnly != true && state.settings.regionProfile == RegionRouteProfile.ALL_DIRECT) ||
                     (activeGroup?.qwdttOnly == true && state.qwdttConfigs.any { it.groupId == activeGroup.id }),
                 qwdttAvailable = activeGroup != null && state.qwdttConfigs.any { it.groupId == activeGroup.id },
@@ -335,6 +336,13 @@ private fun HomeScreen(
                     }
                     Text("Несколько входов → один фиксированный выход. Применяется при следующем подключении",
                         color = SecondaryText, style = MaterialTheme.typography.labelSmall)
+                    OutlinedButton(onClick = { showProfiles = true }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Layers, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (state.settings.profilesEnabled) "Профили · включены" else "Профили")
+                    }
+                    Text("Per-app маршруты: каждому приложению — своя цепочка QWDTT/VLESS. Приложения без профиля обходят VPN",
+                        color = SecondaryText, style = MaterialTheme.typography.labelSmall)
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
                     Text("DNS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     var dnsExpanded by remember { mutableStateOf(false) }
@@ -391,6 +399,15 @@ private fun HomeScreen(
             viewModel.updateSettings { settings }
             showAdvancedChain = false
         },
+    )
+    if (showProfiles) ProfilesDialog(
+        settings = state.settings,
+        groups = state.groups,
+        servers = state.servers,
+        onDismiss = { showProfiles = false },
+        onSetEnabled = { enabled -> viewModel.updateSettings { it.copy(profilesEnabled = enabled) } },
+        onSaveProfile = viewModel::saveProfile,
+        onDeleteProfile = viewModel::deleteProfile,
     )
 }
 
@@ -520,6 +537,7 @@ private fun RoutesScreen(state: AppState, viewModel: MainViewModel) {
     })
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppsScreen(state: AppState, viewModel: MainViewModel) {
     val context = LocalContext.current
@@ -528,6 +546,7 @@ private fun AppsScreen(state: AppState, viewModel: MainViewModel) {
     val selectedApps = state.settings.selectedApps(channel)
     val filterEnabled = state.settings.appFilterEnabled(channel)
     val filterMode = state.settings.appFilterMode(channel)
+    val profilesEnabled = state.settings.profilesEnabled
     val apps by produceState(initialValue = emptyList<Pair<String, String>>()) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             context.packageManager.getInstalledApplications(0)
@@ -542,7 +561,7 @@ private fun AppsScreen(state: AppState, viewModel: MainViewModel) {
     }
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { BrandHeader("Приложения") }
-        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!profilesEnabled) item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RoutingChannel.entries.forEach { item -> FilterChip(selected = channel == item, onClick = { channel = item },
                 label = { Text(item.title) }, modifier = Modifier.weight(1f)) }
         } }
@@ -552,7 +571,7 @@ private fun AppsScreen(state: AppState, viewModel: MainViewModel) {
                 leadingIcon = { Icon(Icons.Rounded.Search, null) },
                 trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, "Очистить") } })
         }
-        item {
+        if (!profilesEnabled) item {
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Panel)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Быстрый выбор · ${channel.title}", fontWeight = FontWeight.SemiBold)
@@ -596,19 +615,45 @@ private fun AppsScreen(state: AppState, viewModel: MainViewModel) {
                     Text("Изменения применяются сразу: VPN-интерфейс кратко пересоздаётся.", color = SecondaryText, style = MaterialTheme.typography.labelSmall)
                 }
             }
+        } else item {
+            Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Panel)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Режим профилей включён", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                        Switch(checked = true, onCheckedChange = { viewModel.updateSettings { it.copy(profilesEnabled = false) } })
+                    }
+                    Text("Приложения без профиля обходят VPN. Назначьте профиль каждому приложению в списке ниже.", color = SecondaryText, style = MaterialTheme.typography.bodySmall)
+                    Text("Создание и редактирование профилей — на главной, кнопка «Профили».", color = SecondaryText, style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
         if (apps.isNotEmpty() && filteredApps.isEmpty()) item {
             EmptyState(Icons.Rounded.SearchOff, "Ничего не найдено", "Измените поисковый запрос")
         }
         items(filteredApps, key = { it.first }) { app ->
             val selected = app.first in selectedApps
-            Card(colors = CardDefaults.cardColors(containerColor = if (selected) PanelLight else Panel)) {
+            Card(colors = CardDefaults.cardColors(containerColor = if (!profilesEnabled && selected) PanelLight else Panel)) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(app.second, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(app.first, color = SecondaryText, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Checkbox(checked = selected, onCheckedChange = {
+                    if (profilesEnabled) {
+                        val assigned = state.settings.appProfiles[app.first]
+                        var expanded by remember { mutableStateOf(false) }
+                        ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+                            OutlinedTextField(
+                                value = state.settings.profiles.firstOrNull { it.id == assigned }?.name ?: "Без профиля",
+                                onValueChange = {}, readOnly = true, label = { Text("Профиль") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                                modifier = Modifier.menuAnchor().width(190.dp),
+                            )
+                            ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                DropdownMenuItem(text = { Text("Без профиля (мимо VPN)") }, onClick = { viewModel.setAppProfile(app.first, ""); expanded = false })
+                                state.settings.profiles.forEach { profile -> DropdownMenuItem(text = { Text(profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }, onClick = { viewModel.setAppProfile(app.first, profile.id); expanded = false }) }
+                            }
+                        }
+                    } else Checkbox(checked = selected, onCheckedChange = {
                         viewModel.updateChannelApps(channel) { settings, _, _, current -> settings.copy(selectedApps = if (selected) current - app.first else current + app.first) }
                     })
                 }

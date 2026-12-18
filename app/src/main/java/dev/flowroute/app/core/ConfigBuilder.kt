@@ -17,7 +17,7 @@ object ConfigBuilder {
         val qwdttOnly = state.activeGroup()?.qwdttOnly == true
         val fallback = qwdttPort != null
         val routeProfile = if (fallback) state.settings.qwdttRegionProfile else state.settings.regionProfile
-        require(activeEnabled.isNotEmpty() || (qwdttOnly && fallback) || (!fallback && routeProfile == RegionRouteProfile.ALL_DIRECT)) {
+        require(activeEnabled.isNotEmpty() || (qwdttOnly && fallback) || (!fallback && routeProfile == RegionRouteProfile.ALL_DIRECT) || state.settings.profilesEnabled) {
             "Включите VLESS-сервер, настройте QWDTT или выберите режим «Всё напрямую»"
         }
         val chainServers = if (state.settings.strategy == BalanceStrategy.CHAIN && !fallback) {
@@ -78,11 +78,89 @@ object ConfigBuilder {
                 .groupBy { GeoIpRouting.normalize(it.exitCountry).lowercase() }
                 .forEach { (country, members) -> balancerPools["$GEOIP_BALANCER_PREFIX$country"] = members }
         }
+        if (state.settings.profilesEnabled) {
+            state.settings.profiles.forEach { profile ->
+                profile.parts.filter { it.type == ProfilePartType.GROUP }.forEach { part ->
+                    val tag = "$GROUP_BALANCER_PREFIX${part.id}"
+                    if (!balancerPools.containsKey(tag)) {
+                        val members = enabled.filter { it.groupId == part.id || (it.groupId.isBlank() && it.subscriptionId == part.id) }
+                        if (members.isNotEmpty()) balancerPools[tag] = usableMembers(members)
+                    }
+                }
+            }
+        }
         val balancerTags = mutableMapOf<String?, String>()
         if (balancerPools.containsKey(BALANCER_TAG)) balancerTags[null] = BALANCER_TAG
         state.groups.forEach { group ->
             val tag = "$GROUP_BALANCER_PREFIX${group.id}"
             if (balancerPools.containsKey(tag)) balancerTags[group.id] = tag
+        }
+
+        val profilesEnabled = state.settings.profilesEnabled
+        val profileOutbounds = mutableListOf<JsonObject>()
+        val profileAppRules = mutableListOf<JsonObject>()
+        if (profilesEnabled) {
+            val serverById = enabled.associateBy { it.id }
+            fun groupMembers(groupId: String) = enabled.filter {
+                it.groupId == groupId || (it.groupId.isBlank() && it.subscriptionId == groupId)
+            }
+            fun partAvailable(part: ProfilePart): Boolean = when (part.type) {
+                ProfilePartType.QWDTT -> qwdttPort != null
+                ProfilePartType.SERVER -> serverById[part.id]?.let { !state.settings.autoFailover || it.available != false } == true
+                ProfilePartType.GROUP -> groupMembers(part.id).let { members ->
+                    members.isNotEmpty() && (!state.settings.autoFailover || members.any { it.available != false })
+                }
+            }
+            val profileTargets = mutableMapOf<String, Pair<String?, String?>>()
+            fun resolveTarget(profileId: String): Pair<String?, String?> {
+                profileTargets[profileId]?.let { return it }
+                val profile = state.settings.profiles.firstOrNull { it.id == profileId }
+                val parts = profile?.parts.orEmpty()
+                val result: Pair<String?, String?> = if (profile == null || parts.isEmpty()) {
+                    "block" to null
+                } else if (parts.any { !partAvailable(it) }) {
+                    "block" to null
+                } else if (parts.size == 1) {
+                    val part = parts[0]
+                    when (part.type) {
+                        ProfilePartType.QWDTT -> QWDDT_TAG to null
+                        ProfilePartType.SERVER -> "proxy-${part.id}" to null
+                        ProfilePartType.GROUP -> null to "$GROUP_BALANCER_PREFIX${part.id}"
+                    }
+                } else if (parts.any { it.type == ProfilePartType.GROUP } ||
+                    parts.withIndex().any { (index, part) -> part.type == ProfilePartType.QWDTT && index != 0 }
+                ) {
+                    // В цепочке v1: группы не поддержаны (dialerProxy требует конкретный outbound), QWDTT только первым звеном.
+                    "block" to null
+                } else {
+                    var prevTag = if (parts[0].type == ProfilePartType.QWDTT) QWDDT_TAG else "proxy-${parts[0].id}"
+                    for (k in 1 until parts.size) {
+                        val base = serverById[parts[k].id]?.outbound ?: return@resolveTarget "block" to null
+                        val stream = base["streamSettings"]?.jsonObject ?: JsonObject(emptyMap())
+                        val sockopt = stream["sockopt"]?.jsonObject ?: JsonObject(emptyMap())
+                        val chained = JsonObject(stream.toMutableMap().apply {
+                            put("sockopt", JsonObject(sockopt.toMutableMap().apply {
+                                put("dialerProxy", JsonPrimitive(prevTag))
+                            }))
+                        })
+                        val chainTag = "prof-${profile.id}-${k + 1}"
+                        profileOutbounds.add(JsonObject(base.toMutableMap().apply {
+                            put("tag", JsonPrimitive(chainTag))
+                            put("streamSettings", chained)
+                        }))
+                        prevTag = chainTag
+                    }
+                    prevTag to null
+                }
+                profileTargets[profileId] = result
+                return result
+            }
+            state.settings.appProfiles.forEach { (packageName, profileId) ->
+                if (profileId.isBlank()) return@forEach
+                val uid = processUids[packageName] ?: return@forEach
+                val (outTag, balTag) = resolveTarget(profileId)
+                profileAppRules.add(rule(outbound = outTag, balancer = balTag, process = listOf(uid.toString())))
+            }
         }
 
         val rules = buildJsonArray {
@@ -154,7 +232,7 @@ object ConfigBuilder {
                     }
                 }
             }
-            if (state.settings.stickySessions && state.settings.strategy !in setOf(BalanceStrategy.GEOIP, BalanceStrategy.CHAIN) && !fallback &&
+            if (state.settings.stickySessions && !profilesEnabled && state.settings.strategy !in setOf(BalanceStrategy.GEOIP, BalanceStrategy.CHAIN) && !fallback &&
                 routeProfile !in setOf(RegionRouteProfile.BLOCKED_VPN, RegionRouteProfile.WHITELIST_VPN, RegionRouteProfile.ALL_DIRECT)) {
                 val sticky = if (state.settings.autoFailover) {
                     active.filter { server -> server.latencyMs?.let { it >= 0 } != false }
@@ -164,11 +242,19 @@ object ConfigBuilder {
                     add(rule(outbound = server.tag, process = listOf(uid.toString())))
                 }
             }
+            if (profilesEnabled) profileAppRules.forEach { add(it) }
             if (routeProfile in setOf(RegionRouteProfile.BLOCKED_VPN, RegionRouteProfile.WHITELIST_VPN, RegionRouteProfile.ALL_DIRECT)) add(rule(outbound = "direct", network = "tcp,udp"))
             else {
                 if (fallback) add(rule(outbound = "block", port = "443", network = "udp"))
-                add(rule(outbound = if (fallback) QWDDT_TAG else null,
-                    balancer = if (fallback) null else BALANCER_TAG, network = "tcp,udp"))
+                val hasMainBalancer = balancerPools.containsKey(BALANCER_TAG)
+                add(rule(
+                    outbound = when {
+                        fallback -> QWDDT_TAG
+                        !hasMainBalancer -> "direct"
+                        else -> null
+                    },
+                    balancer = if (!fallback && hasMainBalancer) BALANCER_TAG else null,
+                    network = "tcp,udp"))
             }
         }
         val probeInbounds = enabled.mapIndexed { index, server -> buildJsonObject {
@@ -200,7 +286,7 @@ object ConfigBuilder {
                     put("enabled", true); put("destOverride", JsonArray(listOf(JsonPrimitive("http"), JsonPrimitive("tls"), JsonPrimitive("quic"))))
                 })
             }) + probeInbounds))
-            put("outbounds", JsonArray(tagged + qwdttOutbound + listOf(
+            put("outbounds", JsonArray(tagged + profileOutbounds + qwdttOutbound + listOf(
                 buildJsonObject { put("tag", "direct"); put("protocol", "freedom") },
                 buildJsonObject { put("tag", "block"); put("protocol", "blackhole") },
                 buildJsonObject { put("tag", "dns-out"); put("protocol", "dns") },

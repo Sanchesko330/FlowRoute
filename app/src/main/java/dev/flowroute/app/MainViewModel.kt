@@ -314,6 +314,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) = store.update { it.copy(settings = transform(it.settings)) }
 
+    fun saveProfile(profile: RoutingProfile) = store.update { current ->
+        val profiles = current.settings.profiles
+        current.copy(settings = current.settings.copy(
+            profiles = if (profiles.any { it.id == profile.id }) profiles.map { if (it.id == profile.id) profile else it }
+                else profiles + profile,
+        ))
+    }
+
+    fun deleteProfile(id: String) = store.update { current -> current.copy(settings = current.settings.copy(
+        profiles = current.settings.profiles.filterNot { it.id == id },
+        appProfiles = current.settings.appProfiles.filterValues { it != id },
+    )) }
+
+    fun setAppProfile(packageName: String, profileId: String) = updateSettings { current ->
+        current.copy(appProfiles = if (profileId.isBlank()) current.appProfiles - packageName
+            else current.appProfiles + (packageName to profileId))
+    }
+
     fun applyRecommendedRouting(notify: Boolean = true) {
         val context = getApplication<Application>()
         val installed = context.packageManager.getInstalledApplications(0)

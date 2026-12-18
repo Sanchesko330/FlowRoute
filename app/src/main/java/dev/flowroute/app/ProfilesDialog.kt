@@ -1,0 +1,224 @@
+package dev.flowroute.app
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.flowroute.app.data.AppSettings
+import dev.flowroute.app.data.ProfilePart
+import dev.flowroute.app.data.ProfilePartType
+import dev.flowroute.app.data.RoutingProfile
+import dev.flowroute.app.data.ServerGroup
+import dev.flowroute.app.data.ServerNode
+import java.util.UUID
+
+@Composable
+fun ProfilesDialog(
+    settings: AppSettings,
+    groups: List<ServerGroup>,
+    servers: List<ServerNode>,
+    onDismiss: () -> Unit,
+    onSetEnabled: (Boolean) -> Unit,
+    onSaveProfile: (RoutingProfile) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+) {
+    var editing by remember { mutableStateOf<RoutingProfile?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Профили") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SettingSwitch(
+                    "Режим профилей",
+                    "Каждому приложению назначается свой профиль-цепочка. Приложения без профиля обходят VPN.",
+                    settings.profilesEnabled,
+                ) { onSetEnabled(it) }
+                Text(
+                    "Профиль — это цепочка из одной или нескольких частей: QWDTT, VLESS-сервер или группа серверов. " +
+                        "В многозвенной цепочке QWDTT может быть только первым звеном, группы допустимы только как единственная часть. " +
+                        "Если любое звено недоступно, трафик приложения блокируется.",
+                    color = SecondaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                HorizontalDivider()
+                if (settings.profiles.isEmpty()) {
+                    Text("Профилей пока нет", color = SecondaryText, style = MaterialTheme.typography.bodySmall)
+                }
+                settings.profiles.forEach { profile ->
+                    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = PanelLight)) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(profile.name, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    profile.parts.joinToString(" → ") { partLabel(it, groups, servers) },
+                                    color = Mint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            IconButton(onClick = { editing = profile; showEditor = true }) { Icon(Icons.Rounded.Edit, "Изменить") }
+                            IconButton(onClick = { onDeleteProfile(profile.id) }) { Icon(Icons.Rounded.DeleteOutline, "Удалить") }
+                        }
+                    }
+                }
+                OutlinedButton(onClick = { editing = null; showEditor = true }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.Add, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Добавить профиль")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
+    )
+    if (showEditor) ProfileEditorDialog(
+        initial = editing,
+        groups = groups,
+        servers = servers,
+        onDismiss = { showEditor = false },
+        onSave = { profile -> onSaveProfile(profile); showEditor = false },
+    )
+}
+
+@Composable
+fun ProfileEditorDialog(
+    initial: RoutingProfile?,
+    groups: List<ServerGroup>,
+    servers: List<ServerNode>,
+    onDismiss: () -> Unit,
+    onSave: (RoutingProfile) -> Unit,
+) {
+    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+    var parts by remember { mutableStateOf(initial?.parts?.toMutableList() ?: mutableListOf<ProfilePart>()) }
+    var addingType by remember { mutableStateOf(false) }
+    val valid = name.isNotBlank() && parts.isNotEmpty() && parts.none { it.type != ProfilePartType.QWDTT && it.id.isBlank() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Новый профиль" else "Профиль: ${initial.name}") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(name, { name = it }, label = { Text("Название") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("Цепочка (сверху вниз)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                if (parts.isEmpty()) Text("Добавьте хотя бы одно звено", color = SecondaryText, style = MaterialTheme.typography.bodySmall)
+                parts.forEachIndexed { index, part ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${index + 1}.", Modifier.width(18.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(part.type.title, fontWeight = FontWeight.Medium)
+                            if (part.type != ProfilePartType.QWDTT) PartTargetDropdown(
+                                part = part,
+                                options = if (part.type == ProfilePartType.SERVER) servers.map { it.id to it.name } else groups.map { it.id to it.name },
+                                onPick = { id -> parts = parts.toMutableList().also { list -> list[index] = part.copy(id = id) } },
+                            )
+                        }
+                        IconButton(
+                            onClick = { if (index > 0) parts = parts.toMutableList().also { list -> val moved = list.removeAt(index); list.add(index - 1, moved) } },
+                            enabled = index > 0,
+                        ) { Icon(Icons.Rounded.ArrowUpward, "Выше") }
+                        IconButton(
+                            onClick = { if (index < parts.lastIndex) parts = parts.toMutableList().also { list -> val moved = list.removeAt(index); list.add(index + 1, moved) } },
+                            enabled = index < parts.lastIndex,
+                        ) { Icon(Icons.Rounded.ArrowDownward, "Ниже") }
+                        IconButton(onClick = { parts = parts.toMutableList().also { it.removeAt(index) } }) { Icon(Icons.Rounded.Close, "Убрать") }
+                    }
+                }
+                OutlinedButton(onClick = { addingType = !addingType }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.Add, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Добавить звено")
+                }
+                if (addingType) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ProfilePartType.entries.forEach { type ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { parts = parts.toMutableList().apply { add(ProfilePart(type)) }; addingType = false },
+                                label = { Text(type.title, maxLines = 1, fontSize = 10.sp) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(RoutingProfile(initial?.id ?: UUID.randomUUID().toString(), name.trim(), parts.toList())) }, enabled = valid) {
+                Text("Сохранить")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PartTargetDropdown(part: ProfilePart, options: List<Pair<String, String>>, onPick: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+        OutlinedTextField(
+            value = options.firstOrNull { it.first == part.id }?.second ?: "Выберите…",
+            onValueChange = {},
+            readOnly = true,
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+            modifier = Modifier.menuAnchor().fillMaxWidth(),
+            textStyle = MaterialTheme.typography.bodySmall,
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (id, label) ->
+                DropdownMenuItem(text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }, onClick = { onPick(id); expanded = false })
+            }
+        }
+    }
+}
+
+private fun partLabel(part: ProfilePart, groups: List<ServerGroup>, servers: List<ServerNode>): String = when (part.type) {
+    ProfilePartType.QWDTT -> "QWDTT"
+    ProfilePartType.SERVER -> servers.firstOrNull { it.id == part.id }?.name ?: "сервер не найден"
+    ProfilePartType.GROUP -> groups.firstOrNull { it.id == part.id }?.name ?: "группа не найдена"
+}
