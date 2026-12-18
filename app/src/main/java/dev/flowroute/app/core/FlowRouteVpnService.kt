@@ -107,23 +107,30 @@ class FlowRouteVpnService : VpnService() {
         val channel = if (qwdttActive) RoutingChannel.QWDTT else RoutingChannel.VLESS
         val builder = Builder().setSession("FlowRoute").setMtu(1500)
             .addAddress("172.19.0.2", 30).addRoute("0.0.0.0", 0)
-            .addDisallowedApplication(packageName)
         dnsServers(settings).forEach(builder::addDnsServer)
         if (settings.ipv6Enabled) builder.addAddress("fdfe:dcba:9876::2", 126).addRoute("::", 0)
+        // В одном Builder нельзя смешивать allowed- и disallowed-списки: addAllowedApplication
+        // после addDisallowedApplication (и наоборот) бросает UnsupportedOperationException.
+        // Поэтому FlowRoute исключается через disallowed только в disallowed-режиме;
+        // в allowlist-режиме он идёт мимо туннеля автоматически (не входит в список разрешённых).
+        val selectedForFilter = settings.selectedApps(channel)
+        val allowList = settings.profilesEnabled ||
+            (settings.appFilterEnabled(channel) && settings.appFilterMode(channel) == AppFilterMode.INCLUDE_SELECTED && selectedForFilter.isNotEmpty())
+        if (!allowList) builder.addDisallowedApplication(packageName)
         if (settings.profilesEnabled) {
             // Профили: в туннель попадают только приложения с назначенным профилем; остальные идут мимо VPN (дефолтный профиль).
             var allowed = 0
             settings.appProfiles.keys.forEach { app ->
                 if (runCatching { builder.addAllowedApplication(app) }.isSuccess) allowed++
             }
-            if (allowed == 0) error("Нет установленных приложений с назначенным профилем")
+            if (allowed == 0) error("Нет установленных приложений с назначенным профилем (назначено: ${settings.appProfiles.size})")
         } else if (settings.appFilterEnabled(channel)) settings.selectedApps(channel).forEach { app ->
             runCatching { when (settings.appFilterMode(channel)) {
                 AppFilterMode.EXCLUDE_SELECTED -> builder.addDisallowedApplication(app)
                 AppFilterMode.INCLUDE_SELECTED -> builder.addAllowedApplication(app)
             } }
         }
-        ANDROID_AUTO_PACKAGES.forEach { app ->
+        if (!allowList) ANDROID_AUTO_PACKAGES.forEach { app ->
             if (runCatching { packageManager.getPackageInfo(app, 0) }.isSuccess) runCatching { builder.addDisallowedApplication(app) }
         }
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false).setBlocking(true)
