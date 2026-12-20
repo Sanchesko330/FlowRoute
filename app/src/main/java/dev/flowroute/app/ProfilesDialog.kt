@@ -138,6 +138,7 @@ fun ProfileEditorDialog(
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var parts by remember { mutableStateOf(initial?.parts?.toMutableList() ?: mutableListOf<ProfilePart>()) }
     var addingType by remember { mutableStateOf(false) }
+    var tunnelPrivateNetworks by remember { mutableStateOf(initial?.tunnelPrivateNetworks ?: false) }
     val valid = name.isNotBlank() && parts.isNotEmpty() && parts.none { it.type != ProfilePartType.QWDTT && it.id.isBlank() }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -148,6 +149,11 @@ fun ProfileEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedTextField(name, { name = it }, label = { Text("Название") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                SettingSwitch(
+                    "Локальные адреса через профиль",
+                    "Заворачивать частные и локальные адреса (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 и др.) в маршрут профиля вместо прямого выхода.",
+                    tunnelPrivateNetworks,
+                ) { tunnelPrivateNetworks = it }
                 Text("Цепочка (сверху вниз)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 if (parts.isEmpty()) Text("Добавьте хотя бы одно звено", color = SecondaryText, style = MaterialTheme.typography.bodySmall)
                 parts.forEachIndexed { index, part ->
@@ -196,7 +202,7 @@ fun ProfileEditorDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(RoutingProfile(initial?.id ?: UUID.randomUUID().toString(), name.trim(), parts.toList())) }, enabled = valid) {
+            TextButton(onClick = { onSave(RoutingProfile(initial?.id ?: UUID.randomUUID().toString(), name.trim(), parts.toList(), tunnelPrivateNetworks = tunnelPrivateNetworks)) }, enabled = valid) {
                 Text("Сохранить")
             }
         },

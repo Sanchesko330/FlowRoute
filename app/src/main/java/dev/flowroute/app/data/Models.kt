@@ -88,6 +88,7 @@ data class RoutingProfile(
     val id: String,
     val name: String,
     val parts: List<ProfilePart> = emptyList(),
+    val tunnelPrivateNetworks: Boolean = false,
 )
 
 @Serializable

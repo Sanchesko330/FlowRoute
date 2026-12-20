@@ -99,6 +99,7 @@ object ConfigBuilder {
         val profilesEnabled = state.settings.profilesEnabled
         val profileOutbounds = mutableListOf<JsonObject>()
         val profileAppRules = mutableListOf<JsonObject>()
+        val profilePrivateRules = mutableListOf<JsonObject>()
         if (profilesEnabled) {
             val serverById = enabled.associateBy { it.id }
             fun groupMembers(groupId: String) = enabled.filter {
@@ -210,11 +211,16 @@ object ConfigBuilder {
                 val uid = processUids[packageName] ?: return@forEach
                 val (outTag, balTag) = resolveTarget(profileId)
                 profileAppRules.add(rule(outbound = outTag, balancer = balTag, process = listOf(uid.toString())))
+                val profile = state.settings.profiles.firstOrNull { it.id == profileId }
+                if (profile?.tunnelPrivateNetworks == true) {
+                    profilePrivateRules.add(rule(outbound = outTag, balancer = balTag, process = listOf(uid.toString()), ip = PRIVATE_NETWORKS))
+                }
             }
         }
 
         val rules = buildJsonArray {
             enabled.forEach { server -> add(rule(outbound = server.tag, inbound = listOf(server.probeTag))) }
+            profilePrivateRules.forEach { add(it) }
             add(rule(outbound = "direct", ip = PRIVATE_NETWORKS))
             if (state.settings.dnsProvider != DnsProvider.SYSTEM) {
                 add(rule(

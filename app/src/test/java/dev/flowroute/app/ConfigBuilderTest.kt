@@ -529,11 +529,12 @@ class ConfigBuilderTest {
         parts: List<ProfilePart>,
         servers: List<ServerNode> = listOf(server("a"), server("b")),
         profileId: String = "p1",
+        tunnelPrivateNetworks: Boolean = false,
     ) = testState(
         servers = servers,
         settings = AppSettings(
             profilesEnabled = true,
-            profiles = listOf(RoutingProfile(profileId, "Test profile", parts)),
+            profiles = listOf(RoutingProfile(profileId, "Test profile", parts, tunnelPrivateNetworks)),
             appProfiles = mapOf("com.example.app" to profileId),
         ),
     )
@@ -697,6 +698,47 @@ class ConfigBuilderTest {
         assertTrue(config.getValue("outbounds").jsonArray.none {
             it.jsonObject["tag"]?.jsonPrimitive?.content?.startsWith("prof-") == true
         })
+    }
+
+    @Test
+    fun `profile with private networks option routes local addresses through profile`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(ProfilePart(ProfilePartType.SERVER, "b")), tunnelPrivateNetworks = true), 1,
+            mapOf("com.example.app" to 10123),
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val privateProfileIndex = rules.indexOfFirst { rule ->
+            rule["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true &&
+                rule["ip"]?.jsonArray?.any { it.jsonPrimitive.content == "192.168.0.0/16" } == true
+        }
+        assertTrue(privateProfileIndex >= 0)
+        val privateProfileRule = rules[privateProfileIndex]
+        assertEquals("proxy-b", privateProfileRule.getValue("outboundTag").jsonPrimitive.content)
+        val privateIps = privateProfileRule.getValue("ip").jsonArray.map { it.jsonPrimitive.content }
+        assertTrue(privateIps.containsAll(listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7")))
+        val directPrivateIndex = rules.indexOfFirst { rule ->
+            rule["outboundTag"]?.jsonPrimitive?.content == "direct" &&
+                rule["ip"]?.jsonArray?.any { it.jsonPrimitive.content == "192.168.0.0/16" } == true
+        }
+        assertTrue(directPrivateIndex > privateProfileIndex)
+        val appRule = rules.single { rule ->
+            rule["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true && rule["ip"] == null
+        }
+        assertEquals("proxy-b", appRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `profile without private networks option leaves local addresses direct`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(ProfilePart(ProfilePartType.SERVER, "b"))), 1,
+            mapOf("com.example.app" to 10123),
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val appRules = rules.filter { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        assertEquals(1, appRules.size)
+        assertEquals("proxy-b", appRules.single().getValue("outboundTag").jsonPrimitive.content)
+        assertTrue(rules.none { it["process"] != null && it["ip"] != null })
+        assertTrue(rules.any { it["outboundTag"]?.jsonPrimitive?.content == "direct" && it["ip"] != null })
     }
 
     private fun wgConfig(id: String = "wg1") = WireGuardConfig(
