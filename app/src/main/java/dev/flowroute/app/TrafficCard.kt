@@ -18,8 +18,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.flowroute.app.data.RoutingProfile
 import dev.flowroute.app.data.ServerNode
 import dev.flowroute.app.data.TrafficCounter
+import dev.flowroute.app.data.WireGuardConfig
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -29,19 +31,42 @@ private val TrafficColors = listOf(
 )
 
 @Composable
-internal fun TrafficCard(servers: List<ServerNode>, traffic: Map<String, TrafficCounter>, connected: Boolean) {
+internal fun TrafficCard(
+    servers: List<ServerNode>,
+    traffic: Map<String, TrafficCounter>,
+    connected: Boolean,
+    profiles: List<RoutingProfile> = emptyList(),
+    wgConfigs: List<WireGuardConfig> = emptyList(),
+) {
     val showAll = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     val enabledServers = servers.filter { it.enabled }
-    val routes = enabledServers.mapIndexed { index, server ->
-        TrafficRoute(server.name, traffic["proxy-${server.id}"] ?: TrafficCounter(), TrafficColors[index % TrafficColors.size])
-    } + traffic.filterKeys { it.startsWith("proxy-chain-") }.entries.sortedBy { it.key }.mapIndexed { index, entry ->
-        val entryId = entry.key.removePrefix("proxy-chain-")
-        val name = enabledServers.firstOrNull { it.id == entryId }?.name ?: entryId
-        TrafficRoute("Цепочка · $name", entry.value, TrafficColors[index % TrafficColors.size])
-    } + listOfNotNull(
-        traffic["qwdtt-vk"]?.let { TrafficRoute("QWDTT", it, Color(0xFFC49AFF)) },
-        TrafficRoute("Напрямую", traffic["direct"] ?: TrafficCounter(), Color(0xFF94A1B2)),
-    )
+    var colorCursor = 0
+    fun nextColor() = TrafficColors[colorCursor++ % TrafficColors.size]
+    val routes = buildList {
+        enabledServers.forEach { server ->
+            add(TrafficRoute(server.name, traffic["proxy-${server.id}"] ?: TrafficCounter(), nextColor()))
+        }
+        traffic.filterKeys { it.startsWith("proxy-chain-") }.entries.sortedBy { it.key }.forEach { entry ->
+            val entryId = entry.key.removePrefix("proxy-chain-")
+            val name = enabledServers.firstOrNull { it.id == entryId }?.name ?: entryId
+            add(TrafficRoute("Цепочка · $name", entry.value, nextColor()))
+        }
+        // Цепочки профилей: ConfigBuilder помечает последнее звено цепочки тегом prof-<profileId>-<N>.
+        traffic.filterKeys { it.startsWith("prof-") }.entries.sortedBy { it.key }.forEach { entry ->
+            val withoutPrefix = entry.key.removePrefix("prof-")
+            val profileId = withoutPrefix.substringBeforeLast('-', withoutPrefix)
+            val name = profiles.firstOrNull { it.id == profileId }?.name?.takeIf { it.isNotBlank() } ?: profileId
+            add(TrafficRoute(name, entry.value, nextColor()))
+        }
+        // Одиночные WireGuard-профили: тег wg-<configId>.
+        traffic.filterKeys { it.startsWith("wg-") }.entries.sortedBy { it.key }.forEach { entry ->
+            val wgId = entry.key.removePrefix("wg-")
+            val name = wgConfigs.firstOrNull { it.id == wgId }?.name?.takeIf { it.isNotBlank() } ?: wgId
+            add(TrafficRoute(name, entry.value, nextColor()))
+        }
+        traffic["qwdtt-vk"]?.let { add(TrafficRoute("QWDTT", it, Color(0xFFC49AFF))) }
+        add(TrafficRoute("Напрямую", traffic["direct"] ?: TrafficCounter(), Color(0xFF94A1B2)))
+    }
     val total = routes.sumOf { it.counter.total }
     val visibleRoutes = if (showAll.value || routes.size <= 8) routes else {
         (routes.filter { it.counter.total > 0 } + routes.filter { it.counter.total == 0L }).take(8)

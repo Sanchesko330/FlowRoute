@@ -37,6 +37,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.flowroute.app.data.WireGuardConfig
 import dev.flowroute.app.data.WireGuardPeer
+import dev.flowroute.app.data.isWireGuardCidr
+import dev.flowroute.app.data.isWireGuardIpLiteral
+import dev.flowroute.app.data.parseWireGuardList
 import java.util.UUID
 
 @Composable
@@ -107,10 +110,21 @@ private fun WireGuardConfigEditorDialog(
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var secretKey by remember { mutableStateOf(initial?.secretKey.orEmpty()) }
     var address by remember { mutableStateOf(initial?.address.orEmpty()) }
+    var dns by remember { mutableStateOf(initial?.dns?.joinToString(", ").orEmpty()) }
     var publicKey by remember { mutableStateOf(initial?.peers?.firstOrNull()?.publicKey.orEmpty()) }
     var endpoint by remember { mutableStateOf(initial?.peers?.firstOrNull()?.endpoint.orEmpty()) }
+    var allowedIPs by remember {
+        mutableStateOf(
+            initial?.peers?.firstOrNull()?.allowedIPs?.takeIf { it.isNotEmpty() }?.joinToString(", ")
+                ?: "0.0.0.0/0, ::/0"
+        )
+    }
+    val dnsList = parseWireGuardList(dns)
+    val allowedIPsList = parseWireGuardList(allowedIPs)
+    val dnsValid = dnsList.all(::isWireGuardIpLiteral)
+    val allowedIPsValid = allowedIPsList.all(::isWireGuardCidr)
     val valid = name.isNotBlank() && secretKey.isNotBlank() && address.isNotBlank() &&
-        publicKey.isNotBlank() && endpoint.isNotBlank()
+        publicKey.isNotBlank() && endpoint.isNotBlank() && dnsValid && allowedIPsValid
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Новый WireGuard-конфиг" else "WireGuard: ${initial.name}") },
@@ -133,6 +147,16 @@ private fun WireGuardConfigEditorDialog(
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
+                    dns, { dns = it },
+                    label = { Text("DNS-серверы") },
+                    placeholder = { Text("1.1.1.1, 1.0.0.1") },
+                    isError = dns.isNotBlank() && !dnsValid,
+                    supportingText = if (dns.isNotBlank() && !dnsValid) {
+                        { Text("Только IP-адреса через запятую") }
+                    } else null,
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
                     publicKey, { publicKey = it },
                     label = { Text("Публичный ключ пира (PublicKey)") },
                     placeholder = { Text("base64") },
@@ -144,13 +168,33 @@ private fun WireGuardConfigEditorDialog(
                     placeholder = { Text("wg.example.com:51820") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedTextField(
+                    allowedIPs, { allowedIPs = it },
+                    label = { Text("Разрешённые IP (AllowedIPs)") },
+                    placeholder = { Text("0.0.0.0/0, ::/0") },
+                    isError = allowedIPs.isNotBlank() && !allowedIPsValid,
+                    supportingText = if (allowedIPs.isNotBlank() && !allowedIPsValid) {
+                        { Text("Только CIDR (IP/префикс) через запятую") }
+                    } else null,
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                val peer = WireGuardPeer(publicKey = publicKey.trim(), endpoint = endpoint.trim())
+                val peer = (initial?.peers?.firstOrNull() ?: WireGuardPeer()).copy(
+                    publicKey = publicKey.trim(),
+                    endpoint = endpoint.trim(),
+                    allowedIPs = allowedIPsList,
+                )
                 val base = initial ?: WireGuardConfig(id = UUID.randomUUID().toString(), name = "")
-                onSave(base.copy(name = name.trim(), secretKey = secretKey.trim(), address = address.trim(), peers = listOf(peer)))
+                onSave(base.copy(
+                    name = name.trim(),
+                    secretKey = secretKey.trim(),
+                    address = address.trim(),
+                    dns = dnsList,
+                    peers = listOf(peer),
+                ))
             }, enabled = valid) { Text("Сохранить") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },

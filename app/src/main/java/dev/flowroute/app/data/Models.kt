@@ -105,6 +105,7 @@ data class WireGuardConfig(
     val name: String,
     val secretKey: String = "",
     val address: String = "",
+    val dns: List<String> = emptyList(),
     val mtu: Int = 0,
     val reserved: List<Int> = emptyList(),
     val peers: List<WireGuardPeer> = emptyList(),

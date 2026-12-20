@@ -115,6 +115,8 @@ object ConfigBuilder {
                 put("settings", buildJsonObject {
                     put("secretKey", JsonPrimitive(config.secretKey))
                     if (config.address.isNotBlank()) put("address", JsonArray(listOf(JsonPrimitive(config.address))))
+                    val remoteDns = config.dns.filter(::isWireGuardIpLiteral)
+                    if (remoteDns.isNotEmpty()) put("remoteDNS", JsonArray(remoteDns.map { JsonPrimitive(it) }))
                     if (config.mtu > 0) put("mtu", JsonPrimitive(config.mtu))
                     if (config.reserved.size == 3) put("reserved", JsonArray(config.reserved.map { JsonPrimitive(it) }))
                     put("peers", JsonArray(listOf(buildJsonObject {
@@ -123,7 +125,8 @@ object ConfigBuilder {
                         put("endpoint", JsonPrimitive(peer.endpoint))
                         if (peer.preSharedKey.isNotBlank()) put("preSharedKey", JsonPrimitive(peer.preSharedKey))
                         if (peer.keepAlive > 0) put("keepAlive", JsonPrimitive(peer.keepAlive))
-                        if (peer.allowedIPs.isNotEmpty()) put("allowedIPs", JsonArray(peer.allowedIPs.map { JsonPrimitive(it) }))
+                        val allowedIPs = peer.allowedIPs.filter(::isWireGuardCidr)
+                        if (allowedIPs.isNotEmpty()) put("allowedIPs", JsonArray(allowedIPs.map { JsonPrimitive(it) }))
                     })))
                 })
             }
@@ -313,8 +316,9 @@ object ConfigBuilder {
             put("settings", buildJsonObject { put("servers", buildJsonArray {
                 add(buildJsonObject {
                     put("address", "127.0.0.1"); put("port", qwdttPort)
-                    // Встроенный QWDTT SOCKS5 передаёт только TCP CONNECT.
-                    put("udp", false)
+                    // QWDTT SOCKS5 (things-go/go-socks5) тянет и TCP CONNECT, и UDP ASSOCIATE —
+                    // WG-звено цепочки может диалить свой UDP-endpoint через qwdtt-vk.
+                    put("udp", true)
                 })
             }) })
         })
@@ -331,6 +335,10 @@ object ConfigBuilder {
                 put("settings", buildJsonObject { put("name", "FlowRoute"); put("mtu", 1500) })
                 put("sniffing", buildJsonObject {
                     put("enabled", true); put("destOverride", JsonArray(listOf(JsonPrimitive("http"), JsonPrimitive("tls"), JsonPrimitive("quic"))))
+                    // Режим профилей: per-app правила матчатся по process/UID. Без routeOnly sniffing
+                    // подменяет destination доменом, Android process-finder получает пустой target и
+                    // xray-core #7617 роняет все process-правила ("process finder: no destination").
+                    if (profilesEnabled) put("routeOnly", true)
                 })
             }) + probeInbounds))
             put("outbounds", JsonArray(tagged + profileOutbounds + qwdttOutbound + listOf(

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +34,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.flowroute.app.data.VpnStatus
+import java.util.Locale
+import kotlinx.coroutines.delay
 
 private val HeroMint = Color(0xFF77E6B6)
 private val HeroBlue = Color(0xFF79AFFF)
@@ -48,6 +51,7 @@ internal fun ConnectionHero(
     qwdttAvailable: Boolean = false,
     qwdttActive: Boolean = false,
     onSwitchChannel: () -> Unit = {},
+    connectedAt: Long = 0L,
 ) {
     val accent by animateColorAsState(
         targetValue = when (status) {
@@ -61,6 +65,17 @@ internal fun ConnectionHero(
     val pulse by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), "pulse")
     val rotation by transition.animateFloat(0f, 360f, infiniteRepeatable(tween(if (status == VpnStatus.CONNECTING) 2200 else 9000, easing = LinearEasing)), "rotation")
     val ringWidth by animateFloatAsState(if (status == VpnStatus.CONNECTED) 1.06f else 1f, tween(900), label = "ring")
+    val elapsedSeconds by produceState(
+        initialValue = if (status == VpnStatus.CONNECTED && connectedAt > 0L) ((System.currentTimeMillis() - connectedAt) / 1000L).coerceAtLeast(0L) else 0L,
+        key1 = status, key2 = connectedAt,
+    ) {
+        if (status == VpnStatus.CONNECTED && connectedAt > 0L) {
+            while (true) {
+                value = ((System.currentTimeMillis() - connectedAt) / 1000L).coerceAtLeast(0L)
+                delay(1000L)
+            }
+        } else value = 0L
+    }
     Card(
         shape = RoundedCornerShape(32.dp),
         colors = CardDefaults.cardColors(containerColor = Color(0xFF141A22)),
@@ -108,6 +123,10 @@ internal fun ConnectionHero(
                         if (current == VpnStatus.CONNECTED) {
                             Text("${dev.flowroute.app.data.ruCount(activeServers, "сервер", "сервера", "серверов")} · ${dev.flowroute.app.data.ruCount(activeRules, "правило", "правила", "правил")}", color = Color(0xFF94A1B2), style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+                            if (connectedAt > 0L) {
+                                Text(formatElapsed(elapsedSeconds), color = accent, style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
+                            }
                         }
                     }
                 }
@@ -142,4 +161,12 @@ internal fun ConnectionHero(
             }
         }
     }
+}
+
+internal fun formatElapsed(totalSeconds: Long): String {
+    val s = totalSeconds.coerceAtLeast(0L)
+    val hours = s / 3600
+    val minutes = (s % 3600) / 60
+    val seconds = s % 60
+    return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
 }

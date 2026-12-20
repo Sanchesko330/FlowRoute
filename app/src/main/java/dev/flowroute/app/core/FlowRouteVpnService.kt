@@ -149,6 +149,7 @@ class FlowRouteVpnService : VpnService() {
 
     private suspend fun startTunnel() {
         mutableStatus.value = VpnStatus.CONNECTING; mutableLastError.value = ""
+        mutableConnectedAt.value = 0L
         try {
             if (prepare(this) != null) error("Нет разрешения на VPN")
             val store = (application as FlowRouteApp).store
@@ -174,11 +175,11 @@ class FlowRouteVpnService : VpnService() {
             val assetPath = coreAssetPath(state.settings, channel)
             XrayGateway.start(ConfigBuilder.build(state, tunnel!!.fd, processUids, assetPath, QwdttEngine.activeSocksPort)).getOrThrow()
             mutableStatus.value = VpnStatus.CONNECTED
+            mutableConnectedAt.value = System.currentTimeMillis()
             mutableTraffic.value = emptyMap(); mutableSpeeds.value = emptyMap(); mutableSamples.value = emptyList()
             log("VPN запущен: ${state.activeServers().count { it.enabled }} серверов, ${state.routes.count { it.enabled }} правил")
             startMonitoringJobs()
         } catch (error: Throwable) {
-            android.util.Log.e("FlowRouteVpn", "Xray startup failed", error)
             val message = error.message ?: "Не удалось запустить VPN"
             (application as FlowRouteApp).store.recordError("VPN", error)
             mutableLastError.value = message; log("Ошибка запуска: $message")
@@ -418,6 +419,7 @@ class FlowRouteVpnService : VpnService() {
                     XrayGateway.start(ConfigBuilder.buildBlocking(activeTunnel.fd)).getOrThrow()
                     mutableLastError.value = reason
                     mutableStatus.value = VpnStatus.BLOCKED
+                    mutableConnectedAt.value = 0L
                     mutableTraffic.value = emptyMap(); mutableSpeeds.value = emptyMap(); mutableSamples.value = emptyList()
                     updateNotification()
                     log("Защита: VPN сохранён, трафик заблокирован до восстановления канала")
@@ -472,6 +474,7 @@ class FlowRouteVpnService : VpnService() {
                     }
                     if (!channelRecovered) error("Каналы ещё не проходят проверку связи")
                     mutableStatus.value = VpnStatus.CONNECTED
+                    mutableConnectedAt.value = System.currentTimeMillis()
                     mutableLastError.value = ""
                     updateNotification()
                     log("Защита: соединение восстановлено, обычные маршруты включены")
@@ -534,7 +537,7 @@ class FlowRouteVpnService : VpnService() {
                     mutableSamples.value = (mutableSamples.value + sample).takeLast(90)
                 }
                 previous = counters; previousTime = now
-            }.onFailure { android.util.Log.w("FlowRouteVpn", "Stats query failed", it) }
+            }
             val wasInForeground = FlowRouteApp.appInForeground.value
             kotlinx.coroutines.withTimeoutOrNull(if (wasInForeground) 2_000L else 30_000L) {
                 FlowRouteApp.appInForeground.first { it != wasInForeground }
@@ -581,6 +584,7 @@ class FlowRouteVpnService : VpnService() {
         QwdttEngine.stop()
         kotlinx.coroutines.runBlocking(Dispatchers.IO) {
             XrayGateway.stop(); runCatching { tunnel?.close() }; tunnel = null
+            mutableConnectedAt.value = 0L
             mutableStatus.value = VpnStatus.DISCONNECTED; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
         }
     }
@@ -588,7 +592,7 @@ class FlowRouteVpnService : VpnService() {
     override fun onRevoke() = shutdown()
     override fun onDestroy() {
         QwdttEngine.stop()
-        runCatching { tunnel?.close() }; scope.cancel(); mutableStatus.value = VpnStatus.DISCONNECTED; super.onDestroy()
+        runCatching { tunnel?.close() }; scope.cancel(); mutableConnectedAt.value = 0L; mutableStatus.value = VpnStatus.DISCONNECTED; super.onDestroy()
     }
 
     companion object {
@@ -599,12 +603,13 @@ class FlowRouteVpnService : VpnService() {
         private val ANDROID_AUTO_PACKAGES = listOf("com.google.android.projection.gearhead", "com.google.android.gms")
         @Volatile private var lastStatsSuccessAt = 0L
         private val mutableStatus = MutableStateFlow(VpnStatus.DISCONNECTED)
+        private val mutableConnectedAt = MutableStateFlow(0L)
         private val mutableLastError = MutableStateFlow("")
         private val mutableTraffic = MutableStateFlow<Map<String, TrafficCounter>>(emptyMap())
         private val mutableSpeeds = MutableStateFlow<Map<String, TrafficCounter>>(emptyMap())
         private val mutableSamples = MutableStateFlow<List<TrafficSample>>(emptyList())
         private val mutableDiagnostics = MutableStateFlow<List<String>>(emptyList())
-        val status = mutableStatus.asStateFlow(); val lastError = mutableLastError.asStateFlow()
+        val status = mutableStatus.asStateFlow(); val connectedAt = mutableConnectedAt.asStateFlow(); val lastError = mutableLastError.asStateFlow()
         val traffic = mutableTraffic.asStateFlow(); val speeds = mutableSpeeds.asStateFlow(); val samples = mutableSamples.asStateFlow()
         val diagnostics = mutableDiagnostics.asStateFlow()
 

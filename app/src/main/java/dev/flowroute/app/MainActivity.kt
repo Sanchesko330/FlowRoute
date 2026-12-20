@@ -200,6 +200,7 @@ private fun HomeScreen(
     val active = state.activeServers().count { it.enabled }
     val activeGroup = state.activeGroup()
     val qwdttState by dev.flowroute.app.core.QwdttEngine.state.collectAsStateWithLifecycle()
+    val connectedAt by FlowRouteVpnService.connectedAt.collectAsStateWithLifecycle()
     val lastError by FlowRouteVpnService.lastError.collectAsStateWithLifecycle()
     val update by viewModel.update.collectAsStateWithLifecycle()
     var showDeploy by remember { mutableStateOf(false) }
@@ -240,7 +241,8 @@ private fun HomeScreen(
                     val group = activeGroup ?: return@ConnectionHero
                     if (qwdttState.status == QwdttStatus.CONNECTED || group.qwdttOnly) viewModel.forceVless(group.id)
                     else viewModel.setQwdttOnly(group.id, true)
-                })
+                },
+                connectedAt = connectedAt)
         }
         if (activeGroup?.useQwdttFallback == true || qwdttState.status != QwdttStatus.IDLE) item {
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Panel)) {
@@ -269,7 +271,7 @@ private fun HomeScreen(
                 MetricCard("Стратегия", state.settings.strategy.title, Icons.Rounded.Shuffle, Modifier.weight(1f))
             }
         }
-        item { TrafficCard(state.activeServers(), traffic, status == VpnStatus.CONNECTED) }
+        item { TrafficCard(state.activeServers(), traffic, status == VpnStatus.CONNECTED, state.settings.profiles, state.settings.wireguardConfigs) }
         item {
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Panel)) {
                 Column(Modifier.padding(18.dp)) {

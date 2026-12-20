@@ -281,7 +281,8 @@ class ConfigBuilderTest {
         val qwdtt = outbounds.single { it["tag"]?.jsonPrimitive?.content == ConfigBuilder.QWDDT_TAG }
         val socksServer = qwdtt.getValue("settings").jsonObject.getValue("servers").jsonArray.single().jsonObject
         assertEquals(49500, socksServer.getValue("port").jsonPrimitive.int)
-        assertEquals(false, socksServer.getValue("udp").jsonPrimitive.boolean)
+        // QWDTT SOCKS5 (форк things-go/go-socks5) тянет UDP ASSOCIATE — включаем для WG-звена.
+        assertEquals(true, socksServer.getValue("udp").jsonPrimitive.boolean)
         val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
         val quic = rules.single { it["port"]?.jsonPrimitive?.content == "443" && it["network"]?.jsonPrimitive?.content == "udp" }
         assertEquals("block", quic.getValue("outboundTag").jsonPrimitive.content)
@@ -816,5 +817,81 @@ class ConfigBuilderTest {
         val wgCount = config.getValue("outbounds").jsonArray.map { it.jsonObject }
             .count { it["tag"]?.jsonPrimitive?.content == "wg-wg1" }
         assertEquals(1, wgCount)
+    }
+
+    @Test
+    fun `profiles enabled sets sniffing routeOnly so process rules match`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(ProfilePart(ProfilePartType.SERVER, "b"))), 1,
+            mapOf("com.example.app" to 10123),
+        )
+        val tun = config.getValue("inbounds").jsonArray.map { it.jsonObject }
+            .single { it["tag"]?.jsonPrimitive?.content == "tun-in" }
+        assertTrue(tun.getValue("sniffing").jsonObject.getValue("routeOnly").jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun `profiles disabled leaves sniffing routeOnly unset`() {
+        val config = ConfigBuilder.build(testState(servers = listOf(server("a"))), 1)
+        val tun = config.getValue("inbounds").jsonArray.map { it.jsonObject }
+            .single { it["tag"]?.jsonPrimitive?.content == "tun-in" }
+        assertTrue(!tun.getValue("sniffing").jsonObject.containsKey("routeOnly"))
+    }
+
+    @Test
+    fun `wireguard config emits remoteDNS and allowedIPs`() {
+        val cfg = wgConfig().copy(
+            dns = listOf("1.1.1.1", "2606:4700:4700::1111"),
+            peers = listOf(WireGuardPeer(
+                publicKey = "peerPublicKey==",
+                endpoint = "wg.example.com:51820",
+                allowedIPs = listOf("0.0.0.0/0", "10.0.0.0/8"),
+            )),
+        )
+        val config = ConfigBuilder.build(
+            wgState(listOf(ProfilePart(ProfilePartType.WIREGUARD, "wg1")), wireguardConfigs = listOf(cfg)),
+            1, mapOf("com.example.app" to 10123),
+        )
+        val settings = config.getValue("outbounds").jsonArray.map { it.jsonObject }
+            .single { it["tag"]?.jsonPrimitive?.content == "wg-wg1" }
+            .getValue("settings").jsonObject
+        assertEquals(listOf("1.1.1.1", "2606:4700:4700::1111"),
+            settings.getValue("remoteDNS").jsonArray.map { it.jsonPrimitive.content })
+        val peer = settings.getValue("peers").jsonArray.single().jsonObject
+        assertEquals(listOf("0.0.0.0/0", "10.0.0.0/8"),
+            peer.getValue("allowedIPs").jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test
+    fun `wireguard config omits empty fields and drops invalid DNS or allowedIPs`() {
+        val empty = ConfigBuilder.build(
+            wgState(listOf(ProfilePart(ProfilePartType.WIREGUARD, "wg1"))),
+            1, mapOf("com.example.app" to 10123),
+        )
+        val emptySettings = empty.getValue("outbounds").jsonArray.map { it.jsonObject }
+            .single { it["tag"]?.jsonPrimitive?.content == "wg-wg1" }
+            .getValue("settings").jsonObject
+        assertTrue(!emptySettings.containsKey("remoteDNS"))
+        assertTrue(!emptySettings.getValue("peers").jsonArray.single().jsonObject.containsKey("allowedIPs"))
+
+        val bad = wgConfig().copy(
+            dns = listOf("example.com", "1.1.1.1:53", "1.1.1.1"),
+            peers = listOf(WireGuardPeer(
+                publicKey = "peerPublicKey==",
+                endpoint = "wg.example.com:51820",
+                allowedIPs = listOf("not-cidr", "10.0.0.0/33", "10.0.0.0/8"),
+            )),
+        )
+        val config = ConfigBuilder.build(
+            wgState(listOf(ProfilePart(ProfilePartType.WIREGUARD, "wg1")), wireguardConfigs = listOf(bad)),
+            1, mapOf("com.example.app" to 10123),
+        )
+        val settings = config.getValue("outbounds").jsonArray.map { it.jsonObject }
+            .single { it["tag"]?.jsonPrimitive?.content == "wg-wg1" }
+            .getValue("settings").jsonObject
+        assertEquals(listOf("1.1.1.1"),
+            settings.getValue("remoteDNS").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("10.0.0.0/8"),
+            settings.getValue("peers").jsonArray.single().jsonObject.getValue("allowedIPs").jsonArray.map { it.jsonPrimitive.content })
     }
 }
