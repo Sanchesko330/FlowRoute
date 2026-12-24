@@ -156,6 +156,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         store.update { current -> current.copy(groups = current.groups.map {
             if (it.id == groupId) it.copy(qwdttOnly = enabled, useQwdttFallback = enabled || it.useQwdttFallback) else it
         }) }
+        retryBlockedConnection()
     }
 
     fun forceVless(groupId: String) {
@@ -163,7 +164,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         store.update { current -> current.copy(groups = current.groups.map {
             if (it.id == groupId) it.copy(qwdttOnly = false) else it
         }) }
+        retryBlockedConnection()
         mutableMessage.value = "Переключение на VLESS"
+    }
+
+    private fun retryBlockedConnection() {
+        if (FlowRouteVpnService.status.value == VpnStatus.BLOCKED) FlowRouteVpnService.retry(getApplication())
     }
 
     fun pingQwdtt(id: String) = launchTask {

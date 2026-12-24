@@ -23,4 +23,10 @@ class StrictProtectionPolicyTest {
         assertFalse(StrictProtectionPolicy.shouldBlock(true, true, false, true))
         assertFalse(StrictProtectionPolicy.shouldBlock(true, true, true, false))
     }
+
+    @Test fun recoveryRecreatesTunnelWhenApplicationsOrChannelChange() {
+        assertFalse(StrictProtectionPolicy.shouldRecreateTunnel(false, "apps-a", false, "apps-a"))
+        assertTrue(StrictProtectionPolicy.shouldRecreateTunnel(false, "apps-a", false, "apps-b"))
+        assertTrue(StrictProtectionPolicy.shouldRecreateTunnel(false, "apps-a", true, "apps-a"))
+    }
 }

@@ -30,14 +30,29 @@ object FailoverPolicy {
             }
     }
 
-    fun needsQwdttForProfiles(state: AppState): Boolean = state.settings.profilesEnabled &&
-        state.settings.profiles.any { p -> p.parts.any { it.type == ProfilePartType.QWDTT } }
+    fun needsQwdttForProfiles(state: AppState): Boolean {
+        if (!state.settings.profilesEnabled) return false
+        val assignedProfileIds = state.settings.appProfiles.values.toSet()
+        return state.settings.profiles.any { profile ->
+            profile.id in assignedProfileIds && profile.parts.any { it.type == ProfilePartType.QWDTT }
+        }
+    }
+
+    fun requiresQwdtt(state: AppState): Boolean =
+        state.activeGroup()?.qwdttOnly == true || needsQwdttForProfiles(state)
+
+    fun usesQwdttAsMainChannel(state: AppState, qwdttActive: Boolean): Boolean =
+        state.activeGroup()?.qwdttOnly == true || (qwdttActive && !state.settings.profilesEnabled)
+
+    fun healthCheckDelay(state: AppState, qwdttActive: Boolean): Long =
+        if (qwdttActive || needsQwdttForProfiles(state)) FAILURE_CHECK_INTERVAL_MS
+        else checkInterval(state.activeServers())
 
     fun shouldStopQwdtt(state: AppState, runningConfigId: String): Boolean {
-        if (needsQwdttForProfiles(state)) return false
         val group = state.activeGroup()
         val expected = state.qwdttConfigs.firstOrNull { it.groupId == group?.id }
-        return expected == null || expected.id != runningConfigId ||
-            (group?.useQwdttFallback != true && group?.qwdttOnly != true)
+        if (expected == null || expected.id != runningConfigId) return true
+        if (needsQwdttForProfiles(state)) return false
+        return group?.useQwdttFallback != true && group?.qwdttOnly != true
     }
 }

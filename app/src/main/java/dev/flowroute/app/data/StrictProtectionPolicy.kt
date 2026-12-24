@@ -14,4 +14,11 @@ object StrictProtectionPolicy {
         vlessUnavailable: Boolean,
         qwdttUnavailable: Boolean,
     ): Boolean = enabled && tunnelExists && vlessUnavailable && qwdttUnavailable
+
+    fun shouldRecreateTunnel(
+        activeChannelQwdtt: Boolean,
+        activeTunnelKey: String,
+        nextChannelQwdtt: Boolean,
+        nextTunnelKey: String,
+    ): Boolean = activeChannelQwdtt != nextChannelQwdtt || activeTunnelKey != nextTunnelKey
 }

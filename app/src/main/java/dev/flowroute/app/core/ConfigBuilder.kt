@@ -15,7 +15,9 @@ object ConfigBuilder {
         val enabled = state.probeServers()
         val activeEnabled = state.activeServers().filter { it.enabled }.sortedBy { it.id }
         val qwdttOnly = state.activeGroup()?.qwdttOnly == true
-        val fallback = qwdttPort != null
+        // В режиме профилей QWDTT может быть только звеном отдельной цепочки.
+        // Не превращаем его в общий канал, если основной режим не «только QWDTT».
+        val fallback = qwdttPort != null && (!state.settings.profilesEnabled || qwdttOnly)
         val routeProfile = if (fallback) state.settings.qwdttRegionProfile else state.settings.regionProfile
         require(activeEnabled.isNotEmpty() || (qwdttOnly && fallback) || (!fallback && routeProfile == RegionRouteProfile.ALL_DIRECT) || state.settings.profilesEnabled) {
             "Включите VLESS-сервер, настройте QWDTT или выберите режим «Всё напрямую»"
@@ -231,6 +233,8 @@ object ConfigBuilder {
                 ))
             }
             add(rule(outbound = "dns-out", port = "53"))
+            // Назначенный приложению профиль важнее общих доменных и региональных правил.
+            if (profilesEnabled) profileAppRules.forEach { add(it) }
             state.routes.filter { it.enabled }.forEach { item ->
                 val fixedServer = item.serverId?.let { id -> enabled.firstOrNull { it.id == id } }
                 if (!fallback && item.action == RouteAction.SERVER && fixedServer == null) return@forEach
@@ -298,7 +302,6 @@ object ConfigBuilder {
                     add(rule(outbound = server.tag, process = listOf(uid.toString())))
                 }
             }
-            if (profilesEnabled) profileAppRules.forEach { add(it) }
             if (routeProfile in setOf(RegionRouteProfile.BLOCKED_VPN, RegionRouteProfile.WHITELIST_VPN, RegionRouteProfile.ALL_DIRECT)) add(rule(outbound = "direct", network = "tcp,udp"))
             else {
                 if (fallback) add(rule(outbound = "block", port = "443", network = "udp"))

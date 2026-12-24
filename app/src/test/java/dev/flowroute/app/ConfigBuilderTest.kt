@@ -936,4 +936,33 @@ class ConfigBuilderTest {
         assertEquals(listOf("10.0.0.0/8"),
             settings.getValue("peers").jsonArray.single().jsonObject.getValue("allowedIPs").jsonArray.map { it.jsonPrimitive.content })
     }
+
+    @Test
+    fun `app profile precedes custom direct domain rules`() {
+        val direct = RouteRule("direct-youtube", "YouTube direct", listOf("domain:youtube.com"), action = RouteAction.DIRECT)
+        val state = profileState(listOf(ProfilePart(ProfilePartType.QWDTT))).copy(routes = listOf(direct))
+        val rules = ConfigBuilder.build(state, 1, mapOf("com.example.app" to 10123), qwdttPort = 49500)
+            .getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profile = rules.indexOfFirst { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        val global = rules.indexOfFirst { it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:youtube.com")) == true }
+        assertTrue(profile in 0 until global)
+        assertEquals(ConfigBuilder.QWDDT_TAG, rules[profile].getValue("outboundTag").jsonPrimitive.content)
+        assertEquals("direct", rules[global].getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `profile qwdtt does not turn vless regional rules into qwdtt fallback`() {
+        val base = profileState(listOf(ProfilePart(ProfilePartType.QWDTT)))
+        val state = base.copy(settings = base.settings.copy(
+            regionProfile = RegionRouteProfile.BLOCKED_VPN,
+            qwdttRegionProfile = RegionRouteProfile.ALL_DIRECT,
+        ))
+        val rules = ConfigBuilder.build(state, 1, mapOf("com.example.app" to 10123), assetPath = "/data/geodata", qwdttPort = 49500)
+            .getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val profile = rules.indexOfFirst { it["process"] != null }
+        val regional = rules.indexOfFirst { it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:youtube.com")) == true }
+        assertTrue(profile in 0 until regional)
+        assertEquals("flow-balance", rules[regional].getValue("balancerTag").jsonPrimitive.content)
+        assertTrue(rules.none { it["network"]?.jsonPrimitive?.content == "tcp,udp" && it["outboundTag"]?.jsonPrimitive?.content == ConfigBuilder.QWDDT_TAG })
+    }
 }

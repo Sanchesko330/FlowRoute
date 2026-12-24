@@ -148,7 +148,7 @@ internal fun ConnectionHero(
                 }
                 if (qwdttAvailable) OutlinedButton(
                     onClick = onSwitchChannel,
-                    enabled = status != VpnStatus.CONNECTING && status != VpnStatus.BLOCKED,
+                    enabled = canSwitchChannel(status),
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(50.dp),
                     shape = RoundedCornerShape(16.dp),
                 ) {
@@ -162,6 +162,8 @@ internal fun ConnectionHero(
         }
     }
 }
+
+internal fun canSwitchChannel(status: VpnStatus): Boolean = status != VpnStatus.CONNECTING
 
 internal fun formatElapsed(totalSeconds: Long): String {
     val s = totalSeconds.coerceAtLeast(0L)

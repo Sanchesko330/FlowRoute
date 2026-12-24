@@ -126,4 +126,76 @@ class FailoverPolicyTest {
         val only = active.copy(groups = listOf(group.copy(useQwdttFallback = false, qwdttOnly = true)))
         assertFalse(FailoverPolicy.shouldStopQwdtt(only, "q1"))
     }
+
+    @Test
+    fun qwdttProfileIsRequiredOnlyWhenAssignedToApplication() {
+        val profile = RoutingProfile("p1", "QWDTT", listOf(ProfilePart(ProfilePartType.QWDTT)))
+        val unassigned = state(settings = AppSettings(profilesEnabled = true, profiles = listOf(profile)))
+        assertFalse(FailoverPolicy.needsQwdttForProfiles(unassigned))
+        val assigned = unassigned.copy(
+            qwdttConfigs = listOf(qwdtt("q1")),
+            settings = unassigned.settings.copy(appProfiles = mapOf("com.example.app" to "p1")),
+        )
+        assertTrue(FailoverPolicy.needsQwdttForProfiles(assigned))
+        assertFalse(FailoverPolicy.shouldStopQwdtt(assigned, "q1"))
+    }
+
+    @Test
+    fun assignedProfileDoesNotKeepQwdttFromPreviousGroup() {
+        val profile = RoutingProfile("p1", "QWDTT", listOf(ProfilePart(ProfilePartType.QWDTT)))
+        val assigned = state(
+            qwdtt = listOf(qwdtt("q2")),
+            settings = AppSettings(
+                profilesEnabled = true,
+                profiles = listOf(profile),
+                appProfiles = mapOf("com.example.app" to "p1"),
+            ),
+        )
+
+        assertTrue(FailoverPolicy.shouldStopQwdtt(assigned, "q1"))
+        assertFalse(FailoverPolicy.shouldStopQwdtt(assigned, "q2"))
+        assertTrue(FailoverPolicy.shouldStopQwdtt(assigned.copy(qwdttConfigs = emptyList()), "q1"))
+    }
+
+    @Test
+    fun requiredProfileQwdttUsesFailureRetryDelay() {
+        val profile = RoutingProfile("p1", "QWDTT", listOf(ProfilePart(ProfilePartType.QWDTT)))
+        val unassigned = state(settings = AppSettings(profilesEnabled = true, profiles = listOf(profile)))
+        assertEquals(FailoverPolicy.STABLE_CHECK_INTERVAL_MS, FailoverPolicy.healthCheckDelay(unassigned, qwdttActive = false))
+
+        val assigned = unassigned.copy(settings = unassigned.settings.copy(appProfiles = mapOf("com.example.app" to "p1")))
+        assertEquals(FailoverPolicy.FAILURE_CHECK_INTERVAL_MS, FailoverPolicy.healthCheckDelay(assigned, qwdttActive = false))
+        assertEquals(FailoverPolicy.FAILURE_CHECK_INTERVAL_MS, FailoverPolicy.healthCheckDelay(assigned, qwdttActive = true))
+    }
+
+    @Test
+    fun profileQwdttIsNotTheMainVpnChannel() {
+        val profile = RoutingProfile("p1", "QWDTT", listOf(ProfilePart(ProfilePartType.QWDTT)))
+        val profiles = state(settings = AppSettings(
+            profilesEnabled = true,
+            profiles = listOf(profile),
+            appProfiles = mapOf("com.example.app" to "p1"),
+        ))
+        assertFalse(FailoverPolicy.usesQwdttAsMainChannel(profiles, qwdttActive = true))
+        assertTrue(FailoverPolicy.usesQwdttAsMainChannel(profiles.copy(settings = profiles.settings.copy(profilesEnabled = false)), qwdttActive = true))
+    }
+
+    @Test
+    fun strictRecoveryRequiresQwdttForAssignedProfiles() {
+        val profile = RoutingProfile("p1", "QWDTT", listOf(ProfilePart(ProfilePartType.QWDTT)))
+        val unassigned = state(settings = AppSettings(profilesEnabled = true, profiles = listOf(profile)))
+        assertFalse(FailoverPolicy.requiresQwdtt(unassigned))
+        val assigned = unassigned.copy(settings = unassigned.settings.copy(appProfiles = mapOf("com.example.app" to "p1")))
+        assertTrue(FailoverPolicy.requiresQwdtt(assigned))
+    }
+
+    @Test
+    fun qwdttOnlyRemainsMainChannelWithProfilesEnabled() {
+        val profiles = state(
+            group = ServerGroup("g", "Test", qwdttOnly = true),
+            settings = AppSettings(profilesEnabled = true),
+        )
+        assertTrue(FailoverPolicy.requiresQwdtt(profiles))
+        assertTrue(FailoverPolicy.usesQwdttAsMainChannel(profiles, qwdttActive = true))
+    }
 }

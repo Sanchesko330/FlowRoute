@@ -126,6 +126,16 @@ fun ProfilesDialog(
     )
 }
 
+internal fun profileStructureError(parts: List<ProfilePart>): String? = when {
+    parts.any { it.type != ProfilePartType.QWDTT && it.id.isBlank() } ->
+        "Выберите сервер, конфиг или группу для каждого звена"
+    parts.withIndex().any { (index, part) -> part.type == ProfilePartType.QWDTT && index != 0 } ->
+        "QWDTT может быть только первым звеном цепочки"
+    parts.size > 1 && parts.any { it.type == ProfilePartType.GROUP } ->
+        "Группа серверов должна быть единственным звеном профиля"
+    else -> null
+}
+
 @Composable
 fun ProfileEditorDialog(
     initial: RoutingProfile?,
@@ -139,7 +149,8 @@ fun ProfileEditorDialog(
     var parts by remember { mutableStateOf(initial?.parts?.toMutableList() ?: mutableListOf<ProfilePart>()) }
     var addingType by remember { mutableStateOf(false) }
     var tunnelPrivateNetworks by remember { mutableStateOf(initial?.tunnelPrivateNetworks ?: false) }
-    val valid = name.isNotBlank() && parts.isNotEmpty() && parts.none { it.type != ProfilePartType.QWDTT && it.id.isBlank() }
+    val structureError = profileStructureError(parts)
+    val valid = name.isNotBlank() && parts.isNotEmpty() && structureError == null
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Новый профиль" else "Профиль: ${initial.name}") },
@@ -156,6 +167,7 @@ fun ProfileEditorDialog(
                 ) { tunnelPrivateNetworks = it }
                 Text("Цепочка (сверху вниз)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 if (parts.isEmpty()) Text("Добавьте хотя бы одно звено", color = SecondaryText, style = MaterialTheme.typography.bodySmall)
+                else if (structureError != null) Text(structureError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 parts.forEachIndexed { index, part ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("${index + 1}.", Modifier.width(18.dp))

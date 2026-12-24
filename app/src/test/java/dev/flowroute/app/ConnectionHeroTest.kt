@@ -1,6 +1,9 @@
 package dev.flowroute.app
 
+import dev.flowroute.app.data.VpnStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectionHeroTest {
@@ -20,5 +23,12 @@ class ConnectionHeroTest {
 
     @Test fun clampsNegativeElapsed() {
         assertEquals("00:00:00", formatElapsed(-5))
+    }
+
+    @Test fun channelSwitchRemainsAvailableWhileTrafficIsBlocked() {
+        assertTrue(canSwitchChannel(VpnStatus.CONNECTED))
+        assertTrue(canSwitchChannel(VpnStatus.BLOCKED))
+        assertTrue(canSwitchChannel(VpnStatus.ERROR))
+        assertFalse(canSwitchChannel(VpnStatus.CONNECTING))
     }
 }

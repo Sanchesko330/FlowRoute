@@ -161,7 +161,7 @@ class FlowRouteVpnService : VpnService() {
                 // Профилям нужен канал QWDTT: поднимаем его по конфигу активной группы; при неудаче такое звено будет заблокировано.
                 state.activeGroup()?.id?.let { groupId -> runCatching { activateFallback(groupId) } }
             }
-            activeChannelQwdtt = state.activeGroup()?.qwdttOnly == true || QwdttEngine.activeSocksPort != null
+            activeChannelQwdtt = FailoverPolicy.usesQwdttAsMainChannel(state, QwdttEngine.activeSocksPort != null)
             val channel = if (activeChannelQwdtt) RoutingChannel.QWDTT else RoutingChannel.VLESS
             ensureCoreData(state.settings, channel)
             tunnel = createTunnel(state, activeChannelQwdtt)
@@ -254,7 +254,7 @@ class FlowRouteVpnService : VpnService() {
                 log("QWDTT: ожидание запуска актуальной группы")
                 return@withLock
             }
-            val qwdttActive = qwdttPort != null
+            val qwdttActive = FailoverPolicy.usesQwdttAsMainChannel(state, qwdttPort != null)
             val channel = if (qwdttActive) RoutingChannel.QWDTT else RoutingChannel.VLESS
             ensureCoreData(state.settings, channel)
             XrayGateway.stop()
@@ -313,6 +313,10 @@ class FlowRouteVpnService : VpnService() {
                 delay(FailoverPolicy.FAILURE_CHECK_INTERVAL_MS)
                 continue
             }
+            if (group != null && QwdttEngine.activeSocksPort == null &&
+                FailoverPolicy.needsQwdttForProfiles(state) && now >= nextFallbackAttemptAt) {
+                requestFallback(group.id)
+            }
             val enabled = state.activeServers().filter { it.enabled }
             if (enabled.isNotEmpty()) {
                 val probeServers = state.probeServers()
@@ -336,7 +340,7 @@ class FlowRouteVpnService : VpnService() {
                 if (updated.settings.autoFailover && updatedGroup?.useQwdttFallback == true && config != null && allUnavailable && QwdttEngine.activeSocksPort == null) {
                     recoveryChecks = 0
                     if (now >= nextFallbackAttemptAt) requestFallback(updatedGroup.id)
-                } else if (QwdttEngine.activeSocksPort != null && healthy.isNotEmpty()) {
+                } else if (QwdttEngine.activeSocksPort != null && healthy.isNotEmpty() && !FailoverPolicy.needsQwdttForProfiles(updated)) {
                     recoveryChecks += 1
                     if (recoveryChecks >= 3) {
                         recoveryChecks = 0
@@ -351,8 +355,7 @@ class FlowRouteVpnService : VpnService() {
                     }
                 }
             }
-            delay(if (QwdttEngine.activeSocksPort != null) FailoverPolicy.FAILURE_CHECK_INTERVAL_MS
-                else FailoverPolicy.checkInterval(store.state.value.activeServers()))
+            delay(FailoverPolicy.healthCheckDelay(store.state.value, QwdttEngine.activeSocksPort != null))
         }
     }
 
@@ -449,17 +452,30 @@ class FlowRouteVpnService : VpnService() {
                     val activeTunnel = tunnel ?: error("VPN-интерфейс закрыт")
                     val state = (application as FlowRouteApp).store.state.value
                     val group = state.activeGroup() ?: error("Выберите группу")
-                    if (group.qwdttOnly && QwdttEngine.activeSocksPort == null && !activateFallback(group.id)) {
+                    if (FailoverPolicy.requiresQwdtt(state) && QwdttEngine.activeSocksPort == null && !activateFallback(group.id)) {
                         error("QWDTT пока недоступен")
                     }
                     val qwdttPort = QwdttEngine.activeSocksPort
-                    val channel = if (qwdttPort != null) RoutingChannel.QWDTT else RoutingChannel.VLESS
+                    val qwdttActive = FailoverPolicy.usesQwdttAsMainChannel(state, qwdttPort != null)
+                    val channel = if (qwdttActive) RoutingChannel.QWDTT else RoutingChannel.VLESS
                     ensureCoreData(state.settings, channel)
+                    val nextTunnelKey = tunnelKey(state.settings, channel)
+                    val nextTunnel = if (StrictProtectionPolicy.shouldRecreateTunnel(
+                            activeChannelQwdtt, activeTunnelKey, qwdttActive, nextTunnelKey,
+                        )) {
+                        // Сначала создаём новый защищённый интерфейс, чтобы не открывать трафик при ошибке Builder.
+                        createTunnel(state, qwdttActive).also { replacement ->
+                            runCatching { activeTunnel.close() }
+                            tunnel = replacement
+                            activeChannelQwdtt = qwdttActive
+                            activeTunnelKey = nextTunnelKey
+                        }
+                    } else activeTunnel
                     XrayGateway.prepareDns(this, state.settings.dnsProvider)
                     val processUids = if (state.settings.stickySessions || state.settings.profilesEnabled) packageManager.getInstalledApplications(0)
                         .filter { it.packageName != packageName }.associate { it.packageName to it.uid } else emptyMap()
                     XrayGateway.stop()
-                    XrayGateway.start(ConfigBuilder.build(state, activeTunnel.fd, processUids,
+                    XrayGateway.start(ConfigBuilder.build(state, nextTunnel.fd, processUids,
                         coreAssetPath(state.settings, channel), qwdttPort)).getOrThrow()
                     val channelRecovered = when {
                         qwdttPort != null -> QwdttEngine.isResponsive()
