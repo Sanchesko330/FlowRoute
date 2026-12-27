@@ -642,6 +642,24 @@ class ConfigBuilderTest {
     }
 
     @Test
+    fun profileBackupOnlyRedirectsConsentingProfilesInAutoMode() {
+        val state = profileState(listOf(ProfilePart(ProfilePartType.SERVER, "a")),
+            servers = listOf(server("a").copy(available = false), server("b")))
+        fun target(mode: ConnectionMode, allow: Boolean, port: Int?): String {
+            val snapshot = state.copy(groups = state.groups.map { it.withMode(mode) },
+                settings = state.settings.copy(profiles = state.settings.profiles.map { it.copy(allowQwdttBackup = allow) }))
+            val config = ConfigBuilder.build(snapshot, 1, mapOf("com.example.app" to 10123), qwdttPort = port)
+            return config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+                .single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+                .getValue("outboundTag").jsonPrimitive.content
+        }
+        assertEquals(ConfigBuilder.QWDDT_TAG, target(ConnectionMode.AUTO, true, 49500))
+        assertEquals("block", target(ConnectionMode.AUTO, true, null))
+        assertEquals("block", target(ConnectionMode.AUTO, false, 49500))
+        assertEquals("block", target(ConnectionMode.VLESS, true, 49500))
+    }
+
+    @Test
     fun `profile with unavailable server part is blocked`() {
         val config = ConfigBuilder.build(
             profileState(listOf(ProfilePart(ProfilePartType.SERVER, "a")),
@@ -964,5 +982,13 @@ class ConfigBuilderTest {
         assertTrue(profile in 0 until regional)
         assertEquals("flow-balance", rules[regional].getValue("balancerTag").jsonPrimitive.content)
         assertTrue(rules.none { it["network"]?.jsonPrimitive?.content == "tcp,udp" && it["outboundTag"]?.jsonPrimitive?.content == ConfigBuilder.QWDDT_TAG })
+    }
+
+    @Test fun qwdttOnlyIgnoresMissingManualVlessSelection() {
+        val state = testState(settings = AppSettings(strategy = BalanceStrategy.MANUAL, manualServerId = "gone"))
+            .copy(groups = listOf(ServerGroup("g", "Test", qwdttOnly = true)))
+        val config = ConfigBuilder.build(state, 1, qwdttPort = 49500)
+        assertEquals(ConfigBuilder.QWDDT_TAG, config.getValue("routing").jsonObject.getValue("rules")
+            .jsonArray.last().jsonObject.getValue("outboundTag").jsonPrimitive.content)
     }
 }

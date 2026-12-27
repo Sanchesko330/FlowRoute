@@ -10,6 +10,82 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FailoverPolicyTest {
+    @Test fun modeSelectionIsUnambiguous() {
+        val group = ServerGroup("g", "Group", useQwdttFallback = true)
+        assertEquals(ConnectionMode.AUTO, group.mode)
+        for (mode in ConnectionMode.entries) {
+            val changed = group.withMode(mode)
+            assertEquals(mode, changed.mode)
+            assertEquals(mode == ConnectionMode.AUTO, changed.useQwdttFallback)
+            assertEquals(mode == ConnectionMode.QWDTT, changed.qwdttOnly)
+        }
+    }
+
+    @Test fun manualFailureIgnoresUnusedHealthyNode() {
+        val active = state(settings = AppSettings(strategy = BalanceStrategy.MANUAL, manualServerId = "a"))
+            .copy(servers = listOf(server().copy(available = false), server().copy(id = "b", available = true)))
+        assertTrue(FailoverPolicy.noUsableChannel(active, RoutingChannel.VLESS))
+        assertFalse(FailoverPolicy.noUsableChannel(active.copy(settings = AppSettings()), RoutingChannel.VLESS))
+    }
+
+    @Test fun twoFailuresStartBackupAndThreeUninterruptedChecksReturnToVless() {
+        val initial = state(group = ServerGroup("g", "Group", useQwdttFallback = true), qwdtt = listOf(qwdtt("q")))
+        var node = server()
+        var streak = 0
+        var backup = false
+        fun check(latency: Int): FailoverPolicy.Action {
+            node = FailoverPolicy.checked(node, latency, 1, false)
+            val decision = FailoverPolicy.decide(initial.copy(servers = listOf(node)), backup, streak, setOf("a"))
+            streak = decision.consecutiveSuccesses
+            return decision.action
+        }
+        assertEquals(FailoverPolicy.Action.KEEP, check(-1))
+        assertEquals(FailoverPolicy.Action.START_BACKUP, check(-1))
+        val failed = initial.copy(servers = listOf(node))
+        assertEquals(FailoverPolicy.Action.NO_BACKUP, FailoverPolicy.decide(
+            failed.copy(groups = listOf(initial.groups.single().withMode(ConnectionMode.VLESS))), false, 0, setOf("a")).action)
+        assertEquals(FailoverPolicy.Action.KEEP, FailoverPolicy.decide(
+            failed.copy(groups = listOf(initial.groups.single().withMode(ConnectionMode.QWDTT))), true, 3, setOf("a")).action)
+        backup = true
+        assertEquals(15_000L, FailoverPolicy.healthCheckDelay(initial, true))
+        listOf(12, 14, -1, 21, 33).forEach { assertEquals(FailoverPolicy.Action.KEEP, check(it)) }
+        assertEquals(FailoverPolicy.Action.RETURN_TO_VLESS, check(40))
+    }
+
+    @Test fun probeStopsAtFirstSuccess() = kotlinx.coroutines.runBlocking {
+        var count = 0
+        val latency = dev.flowroute.app.core.ChannelProbe.firstSuccess {
+            if (++count == 1) throw java.io.IOException()
+            123
+        }
+        assertEquals(123, latency)
+        assertEquals(2, count)
+        val urls = mutableSetOf<String>()
+        assertEquals(-1, dev.flowroute.app.core.ChannelProbe.firstSuccess { urls.add(it); -1 })
+        assertEquals(3, urls.size)
+    }
+
+    @Test fun profileFallbackRequiresConsentAndNeverBypassesChains() {
+        val profile = RoutingProfile("p","Profile",listOf(ProfilePart(ProfilePartType.SERVER,"a")), allowQwdttBackup = true)
+        var s = state(node = server().copy(available = false), group = ServerGroup("g","Group", useQwdttFallback = true),
+            settings = AppSettings(profilesEnabled = true, profiles = listOf(profile), appProfiles = mapOf("app" to "p")))
+        assertTrue(FailoverPolicy.needsQwdttForProfiles(s))
+        assertFalse(FailoverPolicy.profileOnBackup(s, profile.copy(allowQwdttBackup = false)))
+        assertFalse(FailoverPolicy.profileOnBackup(s, profile.copy(parts = profile.parts + profile.parts)))
+        assertFalse(FailoverPolicy.profileOnBackup(s.copy(groups = listOf(ServerGroup("g","Group"))), profile))
+        repeat(3) { index ->
+            s = s.copy(servers = listOf(FailoverPolicy.checked(s.servers.single(), 50, 1L, true)))
+            assertEquals(index < 2, FailoverPolicy.needsQwdttForProfiles(s))
+        }
+    }
+
+    @Test fun onlyDefinitiveAuthRejectionsStopStartup() {
+        assertEquals(null, dev.flowroute.app.core.qwdttDenial("Ошибка TURN, повторяем"))
+        assertEquals(null, dev.flowroute.app.core.qwdttDenial("WRAP_AUTH_TIMEOUT"))
+        assertEquals("QWDTT: пароль привязан к другому устройству",
+            dev.flowroute.app.core.qwdttDenial("Фатальная ошибка: FATAL_AUTH: пароль привязан к другому устройству | ошибка"))
+    }
+
     private fun server() = ServerNode(
         id = "a", groupId = "g", name = "A", host = "a.example.com", port = 443,
         outbound = JsonObject(emptyMap()),
@@ -45,12 +121,12 @@ class FailoverPolicyTest {
 
     @Test
     fun checksFailuresMoreOftenWithoutHotStandby() {
-        assertEquals(300_000L, FailoverPolicy.checkInterval(emptyList()))
+        assertEquals(30_000L, FailoverPolicy.checkInterval(emptyList()))
     }
 
     @Test
     fun firstFailureSchedulesRetryWithoutFiveMinuteDelay() {
-        assertEquals(30_000L, FailoverPolicy.checkInterval(listOf(server().copy(failedChecks = 1))))
+        assertEquals(5_000L, FailoverPolicy.checkInterval(listOf(server().copy(failedChecks = 1))))
     }
 
     @Test
@@ -165,7 +241,7 @@ class FailoverPolicyTest {
 
         val assigned = unassigned.copy(settings = unassigned.settings.copy(appProfiles = mapOf("com.example.app" to "p1")))
         assertEquals(FailoverPolicy.FAILURE_CHECK_INTERVAL_MS, FailoverPolicy.healthCheckDelay(assigned, qwdttActive = false))
-        assertEquals(FailoverPolicy.FAILURE_CHECK_INTERVAL_MS, FailoverPolicy.healthCheckDelay(assigned, qwdttActive = true))
+        assertEquals(FailoverPolicy.RECOVERY_INTERVAL_MS, FailoverPolicy.healthCheckDelay(assigned, qwdttActive = true))
     }
 
     @Test

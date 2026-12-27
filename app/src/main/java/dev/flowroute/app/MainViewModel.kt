@@ -34,6 +34,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableUpdate = MutableStateFlow(AppUpdateUiState())
     private var updateCheckJob: kotlinx.coroutines.Job? = null
     private var regionalPreloadStarted = false
+    private val mutablePingTargets = MutableStateFlow<Set<String>>(emptySet())
+    val pingTargets = mutablePingTargets.asStateFlow()
     val busy = mutableBusy.asStateFlow(); val message = mutableMessage.asStateFlow()
     val checkingIps = mutableCheckingIps.asStateFlow(); val externalIps = mutableExternalIps.asStateFlow()
     val regionalBusy = mutableRegionalBusy.asStateFlow()
@@ -132,9 +134,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val config = QwdttParser.parse(text, groupId)
         store.update { current ->
             current.copy(qwdttConfigs = current.qwdttConfigs.filterNot { it.groupId == groupId } + config,
-                groups = current.groups.map { if (it.id == groupId) it.copy(useQwdttFallback = true) else it })
+                groups = current.groups.map { if (it.id == groupId && current.qwdttConfigs.none { cfg -> cfg.groupId == groupId }) it.withMode(ConnectionMode.AUTO) else it })
         }
-        mutableMessage.value = "QWDTT добавлен и включён как резерв"
+        mutableMessage.value = "Конфигурация QWDTT сохранена"
     }
 
     fun removeQwdtt(id: String) = store.update { current ->
@@ -144,28 +146,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         })
     }
 
-    fun setQwdttFallback(groupId: String, enabled: Boolean) {
-        if (enabled) require(store.state.value.qwdttConfigs.any { it.groupId == groupId }) { "Сначала добавьте QWDTT-конфиг" }
+    fun selectMode(groupId: String, mode: ConnectionMode) {
+        val enabled = mode == ConnectionMode.QWDTT
+        val state = store.state.value
+        if (mode != ConnectionMode.VLESS && state.qwdttConfigs.none { it.groupId == groupId }) {
+            mutableMessage.value = "Сначала добавьте QWDTT-конфиг"
+            return
+        }
+        val active = state.activeGroup()?.id == groupId
+        val switching = active && FlowRouteVpnService.status.value in setOf(VpnStatus.CONNECTED, VpnStatus.CONNECTING)
+        val channel = if (enabled) RoutingChannel.QWDTT else RoutingChannel.VLESS
+        if (switching && !state.settings.profilesEnabled && state.settings.appFilterEnabled(channel) &&
+            state.settings.appFilterMode(channel) == AppFilterMode.INCLUDE_SELECTED && state.settings.selectedApps(channel).isEmpty()) {
+            mutableMessage.value = "Сначала выберите приложения для ${channel.title} или выключите сплит-туннелинг"
+            return
+        }
+        if (switching && !enabled && !state.settings.profilesEnabled &&
+            state.settings.regionProfile != RegionRouteProfile.ALL_DIRECT &&
+            state.activeServers().none { it.enabled }) {
+            mutableMessage.value = "Сначала включите сервер VLESS в этой группе"
+            return
+        }
+        if (switching && !enabled && state.settings.strategy == BalanceStrategy.MANUAL &&
+            state.activeServers().none { it.enabled && it.id == state.settings.manualServerId }) {
+            mutableMessage.value = "Сначала выберите выходной сервер VLESS"
+            return
+        }
+        if (switching && !enabled && state.settings.strategy == BalanceStrategy.CHAIN &&
+            state.activeServers().count { it.enabled } < 2) {
+            mutableMessage.value = "Для цепочки нужны два включённых сервера VLESS"
+            return
+        }
         store.update { current -> current.copy(groups = current.groups.map {
-            if (it.id == groupId) it.copy(useQwdttFallback = enabled, qwdttOnly = enabled && it.qwdttOnly) else it
+            if (it.id == groupId) it.withMode(mode) else it
         }) }
-    }
-
-    fun setQwdttOnly(groupId: String, enabled: Boolean) {
-        if (enabled) require(store.state.value.qwdttConfigs.any { it.groupId == groupId }) { "Сначала добавьте QWDTT-конфиг" }
-        store.update { current -> current.copy(groups = current.groups.map {
-            if (it.id == groupId) it.copy(qwdttOnly = enabled, useQwdttFallback = enabled || it.useQwdttFallback) else it
-        }) }
-        retryBlockedConnection()
-    }
-
-    fun forceVless(groupId: String) {
-        QwdttEngine.stop()
-        store.update { current -> current.copy(groups = current.groups.map {
-            if (it.id == groupId) it.copy(qwdttOnly = false) else it
-        }) }
-        retryBlockedConnection()
-        mutableMessage.value = "Переключение на VLESS"
+        if (active) retryBlockedConnection()
     }
 
     private fun retryBlockedConnection() {
@@ -197,7 +212,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 store.update { current ->
                     current.copy(
                         qwdttConfigs = current.qwdttConfigs.filterNot { it.groupId == groupId } + config,
-                        groups = current.groups.map { if (it.id == groupId) it.copy(useQwdttFallback = true) else it },
+                        groups = current.groups.map { if (it.id == groupId && current.qwdttConfigs.none { cfg -> cfg.groupId == groupId }) it.withMode(ConnectionMode.AUTO) else it },
                     )
                 }
                 mutableMessage.value = "QWDTT установлен и добавлен в группу"
@@ -212,16 +227,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val group = store.state.value.groups.firstOrNull { it.id == groupId } ?: error("Сначала создайте группу")
         val id = UUID.randomUUID().toString()
         val (subscription, nodes) = importer.import(group.name, url.trim(), "", id, groupId).getOrThrow()
-        store.update { it.copy(subscriptions = it.subscriptions + subscription, servers = mergeServerNodes(it.servers, nodes)) }
-        mutableMessage.value = "Добавлено серверов: ${nodes.size}"
+        addServers(groupId, nodes, subscription)
     }
 
     fun importConfigs(groupId: String, text: String) = launchTask {
         val group = store.state.value.groups.firstOrNull { it.id == groupId } ?: error("Сначала создайте группу")
         val id = UUID.randomUUID().toString()
         val (_, nodes) = importer.import(group.name, "", text.trim(), id, groupId).getOrThrow()
-        store.update { it.copy(servers = mergeServerNodes(it.servers, nodes)) }
-        mutableMessage.value = "Добавлено конфигов: ${nodes.size}"
+        addServers(groupId, nodes)
+    }
+
+    private fun addServers(groupId: String, nodes: List<ServerNode>, subscription: Subscription? = null) {
+        var added = 0
+        store.update { current ->
+            require(current.groups.any { it.id == groupId }) { "Группа была удалена" }
+            val merged = mergeServerNodes(current.servers, nodes)
+            added = merged.size - current.servers.size
+            if (added == 0) current else current.copy(
+                servers = merged,
+                subscriptions = if (subscription == null) current.subscriptions else current.subscriptions + subscription,
+            )
+        }
+        mutableMessage.value = when (added) {
+            0 -> "Эти серверы уже есть в группе"
+            nodes.size -> "Добавлено серверов: $added"
+            else -> "Добавлено серверов: $added · пропущено повторов: ${nodes.size - added}"
+        }
     }
 
     fun refreshSubscription(id: String, silent: Boolean = false) = launchTask(if (silent) null else "Подписка обновлена") {
@@ -233,11 +264,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val (updated, nodes) = importer.import(subscription.name, subscription.url, "", subscription.id,
                 subscription.groupId.ifBlank { subscription.id }).getOrThrow()
-            store.update { current ->
-                val withoutOld = current.servers.filterNot { it.subscriptionId == id }
-                current.copy(subscriptions = current.subscriptions.map { if (it.id == id) updated else it },
-                    servers = mergeServerNodes(withoutOld, nodes))
-            }
+            store.update { it.refreshServers(updated, nodes) }
         } catch (error: Throwable) {
             store.update { current -> current.copy(subscriptions = current.subscriptions.map {
                 if (it.id == id) it.copy(lastError = error.message ?: "Ошибка обновления") else it
@@ -291,17 +318,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val allEnabled = snapshot.probeServers()
         val target = if (connected) servers.filter { server -> allEnabled.any { it.id == server.id } } else servers
         require(target.isNotEmpty()) { "Включите серверы для проверки" }
-        val delays = if (connected) {
-            val allDelays = XrayGateway.queryActiveLatencies(snapshot)
-            target.map { server -> allDelays.getOrNull(allEnabled.indexOfFirst { it.id == server.id }) ?: -1 }
-        } else target.chunked(5).flatMap { chunk -> XrayGateway.ping(chunk.map { it.outbound }).getOrThrow() }
+        mutablePingTargets.value = target.mapTo(mutableSetOf()) { it.id }
+        val delays = try {
+            if (connected) {
+                val allDelays = XrayGateway.queryActiveLatencies(snapshot, mutablePingTargets.value)
+                target.map { server -> allDelays.getOrNull(allEnabled.indexOfFirst { it.id == server.id }) ?: -1 }
+            } else target.chunked(5).flatMap { chunk -> XrayGateway.ping(chunk.map { it.outbound }).getOrThrow() }
+        } finally {
+            mutablePingTargets.value = emptySet()
+        }
         val byId = target.mapIndexed { index, server -> server.id to delays.getOrNull(index) }.toMap()
         val now = System.currentTimeMillis()
         store.update { current -> current.copy(servers = current.servers.map { server ->
             if (!byId.containsKey(server.id)) return@map server
-            val delay = byId[server.id]; val alive = delay != null && delay >= 0
-            val (failures, available) = FailoverPolicy.nextState(server.failedChecks, alive)
-            server.copy(latencyMs = delay, available = available, failedChecks = failures, checkedAt = now)
+            FailoverPolicy.checked(server, byId[server.id] ?: -1, now,
+                current.settings.profilesEnabled && QwdttEngine.activeSocksPort != null)
         }) }
         store.recordHealth(byId.map { (serverId, delay) -> HealthSample(serverId, now, delay ?: -1) })
         if (!silent) mutableMessage.value = "Доступно: ${delays.count { it >= 0 }} из ${target.size}"

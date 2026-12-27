@@ -120,7 +120,7 @@ private fun TrafficRouteRow(route: TrafficRoute, total: Long) {
     }
 }
 
-private fun formatBytes(bytes: Long): String = when {
+internal fun formatBytes(bytes: Long): String = when {
     bytes >= 1_073_741_824 -> String.format(Locale.getDefault(), "%.2f ГБ", bytes / 1_073_741_824.0)
     bytes >= 1_048_576 -> String.format(Locale.getDefault(), "%.1f МБ", bytes / 1_048_576.0)
     bytes >= 1024 -> String.format(Locale.getDefault(), "%.1f КБ", bytes / 1024.0)

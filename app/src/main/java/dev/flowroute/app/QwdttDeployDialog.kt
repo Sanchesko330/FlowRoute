@@ -34,6 +34,7 @@ import dev.flowroute.app.core.QwdttDeployer
 @Composable
 internal fun QwdttDeployDialog(groupId: String, viewModel: MainViewModel, onDismiss: () -> Unit) {
     var host by remember { mutableStateOf("") }
+    var fingerprint by remember { mutableStateOf("") }
     var sshPort by remember { mutableStateOf("22") }
     var user by remember { mutableStateOf("root") }
     var password by remember { mutableStateOf("") }
@@ -44,7 +45,8 @@ internal fun QwdttDeployDialog(groupId: String, viewModel: MainViewModel, onDism
     var dns2 by remember { mutableStateOf("1.0.0.1") }
     val deployState by QwdttDeployer.state.collectAsStateWithLifecycle()
     val port = sshPort.toIntOrNull()
-    val valid = host.isNotBlank() && port in 1..65535 && vkHash.isNotBlank() &&
+    val valid = fingerprint.removePrefix("SHA256:").removeSuffix("=").matches(Regex("[A-Za-z0-9+/]{43}")) &&
+        host.isNotBlank() && port in 1..65535 && vkHash.isNotBlank() &&
         (password.isNotBlank() || privateKey.isNotBlank()) && !deployState.running
 
     Dialog(onDismissRequest = { if (!deployState.running) onDismiss() }) {
@@ -63,6 +65,12 @@ internal fun QwdttDeployDialog(groupId: String, viewModel: MainViewModel, onDism
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), isError = port == null || port !in 1..65535,
                             enabled = !deployState.running, modifier = Modifier.width(100.dp))
                     }
+                }
+                item {
+                    OutlinedTextField(fingerprint, { fingerprint = it.trim() },
+                        label = { Text("Отпечаток SSH") }, placeholder = { Text("SHA256:…") },
+                        supportingText = { Text("Скопируйте отпечаток ключа хоста из панели VPS или доверенной консоли сервера.") },
+                        singleLine = true, enabled = !deployState.running, modifier = Modifier.fillMaxWidth())
                 }
                 item { OutlinedTextField(password, { password = it }, label = { Text("Пароль SSH / sudo") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), enabled = !deployState.running, modifier = Modifier.fillMaxWidth()) }
@@ -91,7 +99,7 @@ internal fun QwdttDeployDialog(groupId: String, viewModel: MainViewModel, onDism
                 }
                 item {
                     Button(onClick = {
-                        viewModel.deployQwdtt(groupId, QwdttDeployRequest(host, port ?: 22, user, password, privateKey, keyPassphrase, vkHash, dns1, dns2))
+                        viewModel.deployQwdtt(groupId, QwdttDeployRequest(host, fingerprint, port ?: 22, user, password, privateKey, keyPassphrase, vkHash, dns1, dns2))
                     }, enabled = valid, modifier = Modifier.fillMaxWidth()) { Text("Установить на сервер") }
                 }
                 item { TextButton(onClick = onDismiss, enabled = !deployState.running, modifier = Modifier.fillMaxWidth()) { Text("Закрыть") } }

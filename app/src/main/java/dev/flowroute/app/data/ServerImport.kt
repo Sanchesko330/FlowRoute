@@ -53,19 +53,42 @@ fun serverNodesFromOutbounds(
     )
 }
 
+// A subscription can expose several transports with the same host, port and user.
+private fun ServerNode.importKey() = Triple(groupId.ifBlank { subscriptionId }, connectionKey, outbound - "tag")
+
 fun mergeServerNodes(existing: List<ServerNode>, incoming: List<ServerNode>): List<ServerNode> {
-    val updated = incoming.map { node ->
-        val old = existing.firstOrNull { it.id == node.id } ?: existing.firstOrNull { it.connectionKey == node.connectionKey }
-        if (old == null) node else node.copy(
-            id = old.id,
-            enabled = old.enabled,
-            latencyMs = old.latencyMs,
-            available = old.available,
-            failedChecks = old.failedChecks,
-            checkedAt = old.checkedAt,
-            weight = old.weight,
-            exitCountry = old.exitCountry.ifBlank { node.exitCountry },
+    val seen = existing.mapTo(mutableSetOf()) { it.importKey() }
+    return existing + incoming.filter { seen.add(it.importKey()) }
+}
+
+fun AppState.refreshServers(updated: Subscription, incoming: List<ServerNode>): AppState {
+    val subscription = subscriptions.firstOrNull { it.id == updated.id } ?: return this
+    val (old, others) = servers.partition { it.subscriptionId == subscription.id }
+    val remaining = old.groupBy { it.connectionKey }.mapValues { it.value.toMutableList() }
+    val fresh = incoming.distinctBy { it.importKey() }
+    // Reserve exact matches before matching changed transport settings by endpoint.
+    val matches = fresh.associateWith { node ->
+        val candidates = remaining[node.connectionKey] ?: return@associateWith null
+        candidates.firstOrNull { it.importKey() == node.importKey() }?.also { candidates.remove(it) }
+    }
+    val reservedIds = servers.mapTo(mutableSetOf()) { it.id }
+    val replacements = fresh.map { node ->
+        val previous = matches[node] ?: remaining[node.connectionKey]?.removeFirstOrNull()
+        if (previous == null) {
+            // A new transport at an old index can inherit an ID already reserved for another transport.
+            if (reservedIds.add(node.id)) node else node.copy(id = UUID.randomUUID().toString())
+        } else previous.copy(
+            name = node.name, host = node.host, port = node.port, outbound = node.outbound,
+            exitCountry = previous.exitCountry.ifBlank { node.exitCountry },
         )
     }
-    return existing + updated.filter { candidate -> existing.none { it.id == candidate.id || it.connectionKey == candidate.connectionKey } }
+    val merged = mergeServerNodes(others, replacements)
+    val removed = old.map { it.id }.toSet() - merged.map { it.id }.toSet()
+    return copy(
+        subscriptions = subscriptions.map {
+            if (it.id == updated.id) it.copy(updatedAt = updated.updatedAt, lastError = "") else it
+        },
+        servers = merged,
+        healthSamples = healthSamples.filterNot { it.serverId in removed },
+    )
 }

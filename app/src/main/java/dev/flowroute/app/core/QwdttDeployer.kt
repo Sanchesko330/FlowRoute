@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelSftp
+import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import dev.flowroute.app.data.QwdttConfig
@@ -26,6 +27,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 data class QwdttDeployRequest(
     val host: String,
+    val hostFingerprint: String,
     val sshPort: Int = 22,
     val user: String = "root",
     val password: String = "",
@@ -41,6 +43,12 @@ data class QwdttDeployState(
     val step: String = "",
     val error: String = "",
 )
+
+internal fun matchesHostKey(key: ByteArray, fingerprint: String): Boolean {
+    val digest = MessageDigest.getInstance("SHA-256").digest(key)
+    val expected = fingerprint.trim().removePrefix("SHA256:").removeSuffix("=")
+    return java.util.Base64.getEncoder().withoutPadding().encodeToString(digest) == expected
+}
 
 object QwdttDeployer {
     private val mutableState = MutableStateFlow(QwdttDeployState())
@@ -79,6 +87,14 @@ object QwdttDeployer {
 
     private fun createSession(request: QwdttDeployRequest): Session {
         val jsch = JSch()
+        jsch.hostKeyRepository = object : HostKeyRepository by jsch.hostKeyRepository {
+            override fun check(host: String, key: ByteArray): Int {
+                require(matchesHostKey(key, request.hostFingerprint)) {
+                    "Отпечаток SSH не совпадает. Сверьте ключ хоста с данными VPS."
+                }
+                return HostKeyRepository.OK
+            }
+        }
         if (request.privateKey.isNotBlank()) {
             jsch.addIdentity("flowroute-deploy", request.privateKey.toByteArray(), null,
                 request.keyPassphrase.takeIf { it.isNotBlank() }?.toByteArray())
@@ -86,7 +102,7 @@ object QwdttDeployer {
         return jsch.getSession(request.user.trim().ifBlank { "root" }, request.host.trim(), request.sshPort).apply {
             if (request.privateKey.isBlank()) setPassword(request.password)
             setConfig(Properties().apply {
-                put("StrictHostKeyChecking", "no")
+                put("StrictHostKeyChecking", "yes")
                 put("ServerAliveInterval", "10000")
                 put("ServerAliveCountMax", "3")
             })

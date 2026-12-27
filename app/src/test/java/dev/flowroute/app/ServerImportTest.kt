@@ -50,4 +50,47 @@ class ServerImportTest {
         assertEquals(false, merged.enabled)
         assertEquals(7, merged.weight)
     }
+
+    @Test fun sameServerCanBeAddedToDifferentGroupsOnce() {
+        val a = serverNodesFromOutbounds(listOf(flat("user")), "sub1", "one", "Test")
+        val b = serverNodesFromOutbounds(listOf(flat("user")), "sub2", "two", "Test")
+        assertEquals(a + b, mergeServerNodes(a, b + b))
+    }
+
+    @Test fun refreshPreservesUserChoicesAcrossReorderingAndRemovesMissingServers() {
+        val subscription = Subscription("sub", "Test", groupId = "group", autoRefresh = false, lastError = "offline")
+        fun nodes(vararg ids: String) = serverNodesFromOutbounds(ids.map { flat(it) }, "sub", "group", "Test")
+        val old = nodes("a", "b", "c")
+        val custom = old.first().copy(enabled = false, weight = 7, exitCountry = "FR", latencyMs = 65)
+        val state = AppState(subscriptions = listOf(subscription), servers = listOf(custom) + old.drop(1))
+        val fresh = nodes("b", "a")
+        val refreshed = state.refreshServers(subscription.copy(autoRefresh = true, updatedAt = 123), fresh)
+        assertEquals(subscription.copy(updatedAt = 123, lastError = ""), refreshed.subscriptions.single())
+        assertEquals(listOf(old[1].id, custom.id), refreshed.servers.map { it.id })
+        assertEquals(custom.copy(name = fresh[1].name), refreshed.servers.last())
+        assertEquals(AppState(), AppState().refreshServers(subscription, fresh))
+    }
+
+    @Test fun refreshKeepsDistinctTransportSettingsAndUpdatesOutbounds() {
+        val sub = Subscription("sub", "Test", groupId = "group")
+        fun node(network: String) = JsonObject(flat("user") + ("streamSettings" to buildJsonObject { put("network", network) }))
+        fun nodes(vararg networks: String) = serverNodesFromOutbounds(networks.map(::node), "sub", "group", "Test")
+        val old = nodes("tcp", "ws")
+        val state = AppState(subscriptions = listOf(sub), servers = old)
+        val refreshed = state.refreshServers(sub, nodes("grpc", "tcp"))
+        assertEquals(listOf(old.last().id, old.first().id), refreshed.servers.map { it.id })
+        assertEquals(node("grpc"), refreshed.servers.first().outbound)
+    }
+
+    @Test fun insertingTransportBeforeExistingEndpointDoesNotReuseItsId() {
+        val sub = Subscription("sub", "Test", groupId = "group")
+        val tcp = flat("user")
+        val ws = JsonObject(tcp + ("streamSettings" to buildJsonObject { put("network", "ws") }))
+        fun nodes(vararg configs: JsonObject) = serverNodesFromOutbounds(configs.toList(), "sub", "group", "Test")
+        val old = nodes(tcp)
+        val state = AppState(subscriptions = listOf(sub), servers = old)
+        val refreshed = state.refreshServers(sub, nodes(ws, tcp))
+        assertEquals(old.single().id, refreshed.servers.last().id)
+        assertNotEquals(old.single().id, refreshed.servers.first().id)
+    }
 }

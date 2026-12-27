@@ -12,6 +12,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
@@ -116,23 +118,19 @@ object XrayGateway {
         }
     }
 
-    suspend fun queryActiveLatencies(state: dev.flowroute.app.data.AppState): List<Int> = withContext(Dispatchers.IO) {
-        val enabled = state.probeServers()
-        coroutineScope {
-            enabled.mapIndexed { index, _ -> async {
-                runCatching {
-                    val started = System.nanoTime()
-                    val proxy = java.net.Proxy(java.net.Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", ConfigBuilder.PROBE_PORT_BASE + index))
-                    val connection = java.net.URI("https://cp.cloudflare.com/").toURL().openConnection(proxy) as java.net.HttpURLConnection
-                    connection.connectTimeout = 7000; connection.readTimeout = 7000
-                    try {
-                        if (connection.responseCode !in 200..499) return@runCatching -1
-                        connection.inputStream.close()
-                        ((System.nanoTime() - started) / 1_000_000).toInt()
-                    } finally { connection.disconnect() }
-                }.getOrDefault(-1)
-            } }.awaitAll()
-        }
+    suspend fun queryActiveLatencies(
+        state: dev.flowroute.app.data.AppState,
+        targets: Set<String>? = null,
+    ): List<Int> = withContext(Dispatchers.IO) {
+        val permits = Semaphore(8)
+        state.probeServers().mapIndexed { index, server -> async {
+            if (targets != null && server.id !in targets) return@async -1
+            permits.withPermit {
+                val proxy = java.net.Proxy(java.net.Proxy.Type.HTTP,
+                    InetSocketAddress("127.0.0.1", ConfigBuilder.PROBE_PORT_BASE + index))
+                ChannelProbe.measure(proxy)
+            }
+        } }.awaitAll()
     }
 
     suspend fun queryExternalIps(state: dev.flowroute.app.data.AppState): Map<String, String> = withContext(Dispatchers.IO) {

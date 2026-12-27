@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         setContent {
             FlowRouteTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
@@ -127,7 +127,10 @@ fun FlowRouteAppContent(
     onExportConfiguration: () -> Unit,
     onImportConfiguration: () -> Unit,
 ) {
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    androidx.activity.compose.BackHandler(tab != 0) { tab = if (tab == 5) 4 else 0 }
+    val update by viewModel.update.collectAsStateWithLifecycle()
+    UpdateDialog(update, viewModel::installUpdate, viewModel::dismissUpdate)
     val snackbar = remember { SnackbarHostState() }
     val message by viewModel.message.collectAsStateWithLifecycle()
     LaunchedEffect(message) {
@@ -138,19 +141,24 @@ fun FlowRouteAppContent(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             NavigationBar(containerColor = Panel, tonalElevation = 0.dp) {
+                val scaledWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp /
+                    androidx.compose.ui.platform.LocalDensity.current.fontScale
+                val compact = scaledWidth < 390
                 val items = listOf(
                     Triple("Главная", Icons.Rounded.Home, "Подключение"),
                     Triple("Группы", Icons.Rounded.Folder, "Группы серверов"),
-                    Triple("Правила", Icons.Rounded.AltRoute, "Маршруты"),
-                    Triple("Приложения", Icons.Rounded.Apps, "Приложения"),
-                    Triple("Обзор", Icons.Rounded.MonitorHeart, "Диагностика"),
+                    Triple(if (scaledWidth < 270) "Прав." else "Правила", Icons.Rounded.AltRoute, "Маршруты"),
+                    Triple(if (compact) "Прил." else "Приложения", Icons.Rounded.Apps, "Приложения"),
+                    Triple(if (compact) "Настр." else "Настройки", Icons.Rounded.Settings, "Настройки"),
                 )
                 items.forEachIndexed { index, item ->
                     NavigationBarItem(
                         selected = tab == index,
                         onClick = { tab = index },
                         icon = { Icon(item.second, item.third) },
-                        label = { Text(item.first, maxLines = 1, fontSize = 9.sp, letterSpacing = (-0.2).sp, softWrap = false) },
+                        label = if (scaledWidth < 220) null else ({
+                            Text(item.first, maxLines = 1, fontSize = if (compact) 9.sp else 10.sp, letterSpacing = (-0.2).sp)
+                        }),
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = Ink,
                             selectedTextColor = Mint,
@@ -174,12 +182,13 @@ fun FlowRouteAppContent(
             label = "screen",
         ) { page ->
             when (page) {
-                0 -> HomeScreen(state, status, traffic, viewModel, onToggleVpn, onExportConfiguration, onImportConfiguration, onOpenHelp = { tab = 5 })
+                0 -> HomeScreen(state, status, traffic, viewModel, onToggleVpn, onOpenOverview = { tab = 6 })
                 1 -> GroupsScreen(state, viewModel)
                 2 -> RoutesScreen(state, viewModel)
                 3 -> AppsScreen(state, viewModel)
-                4 -> DiagnosticsScreen(state, status, viewModel)
-                else -> HelpScreen(onBack = { tab = 0 })
+                4 -> SettingsScreen(state, viewModel, onExportConfiguration, onImportConfiguration, onOpenHelp = { tab = 5 })
+                5 -> HelpScreen(onBack = { tab = 4 })
+                else -> DiagnosticsScreen(state, status, viewModel)
             }
         }
     }
@@ -193,22 +202,24 @@ private fun HomeScreen(
     traffic: Map<String, TrafficCounter>,
     viewModel: MainViewModel,
     onToggleVpn: () -> Unit,
-    onExportConfiguration: () -> Unit,
-    onImportConfiguration: () -> Unit,
-    onOpenHelp: () -> Unit,
+    onOpenOverview: () -> Unit,
 ) {
-    val active = state.activeServers().count { it.enabled }
     val activeGroup = state.activeGroup()
     val qwdttState by dev.flowroute.app.core.QwdttEngine.state.collectAsStateWithLifecycle()
+    val mainChannel by FlowRouteVpnService.mainChannel.collectAsStateWithLifecycle()
     val connectedAt by FlowRouteVpnService.connectedAt.collectAsStateWithLifecycle()
     val lastError by FlowRouteVpnService.lastError.collectAsStateWithLifecycle()
-    val update by viewModel.update.collectAsStateWithLifecycle()
-    var showDeploy by remember { mutableStateOf(false) }
-    var showAdvancedChain by remember { mutableStateOf(false) }
-    var showProfiles by remember { mutableStateOf(false) }
-    var showWireGuard by remember { mutableStateOf(false) }
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { BrandHeader() }
+    LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                BrandHeader()
+                TextButton(onClick = onOpenOverview) {
+                    Icon(Icons.Rounded.MonitorHeart, null, Modifier.size(19.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Обзор")
+                }
+            }
+        }
         if (state.groups.isNotEmpty()) item {
             var expanded by remember { mutableStateOf(false) }
             ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
@@ -231,47 +242,34 @@ private fun HomeScreen(
             }
         }
         item {
-            ConnectionHero(status, active, state.routes.count { it.enabled }, onToggleVpn,
-                canConnect = active > 0 || state.settings.profilesEnabled ||
-                    (activeGroup?.qwdttOnly != true && state.settings.regionProfile == RegionRouteProfile.ALL_DIRECT) ||
-                    (activeGroup?.qwdttOnly == true && state.qwdttConfigs.any { it.groupId == activeGroup.id }),
-                qwdttAvailable = activeGroup != null && state.qwdttConfigs.any { it.groupId == activeGroup.id },
-                qwdttActive = qwdttState.status == QwdttStatus.CONNECTED || activeGroup?.qwdttOnly == true,
-                onSwitchChannel = {
-                    val group = activeGroup ?: return@ConnectionHero
-                    if (qwdttState.status == QwdttStatus.CONNECTED || group.qwdttOnly) viewModel.forceVless(group.id)
-                    else viewModel.setQwdttOnly(group.id, true)
-                },
-                connectedAt = connectedAt)
-        }
-        if (activeGroup?.useQwdttFallback == true || qwdttState.status != QwdttStatus.IDLE) item {
-            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Panel)) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Shield, null, tint = if (qwdttState.status == QwdttStatus.ERROR) MaterialTheme.colorScheme.error else Mint)
-                    Column(Modifier.padding(start = 12.dp)) {
-                        Text("Резерв QWDTT", fontWeight = FontWeight.SemiBold)
-                        Text(when (qwdttState.status) {
-                            QwdttStatus.IDLE -> "Включится при недоступности всех VLESS"
-                            QwdttStatus.CHECKING_DNS -> "Проверка DNS"
-                            QwdttStatus.CHECKING_VK -> "VK доступен"
-                            QwdttStatus.STARTING -> qwdttState.detail
-                            QwdttStatus.CONNECTED -> "Канал активен"
-                            QwdttStatus.ERROR -> qwdttState.detail
-                        }, color = SecondaryText, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-            if (qwdttState.status == QwdttStatus.CHECKING_DNS || qwdttState.status == QwdttStatus.STARTING) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            ConnectionHero(state, status, mainChannel, qwdttState, connectedAt, onToggleVpn) { mode ->
+                val group = activeGroup ?: return@ConnectionHero
+                if (group.mode != mode || status == VpnStatus.BLOCKED || qwdttState.status == QwdttStatus.ERROR)
+                    viewModel.selectMode(group.id, mode)
             }
         }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MetricCard("Серверы", active.toString(), Icons.Rounded.Dns, Modifier.weight(1f))
-                MetricCard("Стратегия", state.settings.strategy.title, Icons.Rounded.Shuffle, Modifier.weight(1f))
-            }
-        }
+        item { SwitchHistory() }
         item { TrafficCard(state.activeServers(), traffic, status == VpnStatus.CONNECTED, state.settings.profiles, state.settings.wireguardConfigs) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsScreen(
+    state: AppState,
+    viewModel: MainViewModel,
+    onExportConfiguration: () -> Unit,
+    onImportConfiguration: () -> Unit,
+    onOpenHelp: () -> Unit,
+) {
+    val activeGroup = state.activeGroup()
+    var showDeploy by remember { mutableStateOf(false) }
+    var showAdvancedChain by remember { mutableStateOf(false) }
+    var showProfiles by remember { mutableStateOf(false) }
+    var showWireGuard by remember { mutableStateOf(false) }
+    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { BrandHeader("Настройки") }
+        if (activeGroup != null) item { Text("Активная группа · ${activeGroup.name}", color = SecondaryText) }
         item {
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Panel)) {
                 Column(Modifier.padding(18.dp)) {
@@ -321,7 +319,7 @@ private fun HomeScreen(
                         Text("Основной трафик идёт только через выбранный сервер",
                             color = SecondaryText, style = MaterialTheme.typography.labelSmall)
                     }
-                    SettingSwitch("Автоматический обход сбоев", "Исключать VLESS и включать резерв QWDTT", state.settings.autoFailover) { enabled ->
+                    SettingSwitch("Обход сбоев VLESS", "Исключать недоступные серверы из балансировки. Резерв QWDTT задаётся режимом «Авто»", state.settings.autoFailover) { enabled ->
                         viewModel.updateSettings { it.copy(autoFailover = enabled) }
                     }
                     SettingSwitch("Блокировать трафик при обрыве VPN", "Если VLESS и QWDTT отказали, сохранить VPN и заблокировать его трафик до восстановления. Прямые маршруты и исключённые приложения не меняются", state.settings.blockTrafficOnFailure) { enabled ->
@@ -398,7 +396,6 @@ private fun HomeScreen(
             }
         }
     }
-    UpdateDialog(update, viewModel::installUpdate, viewModel::dismissUpdate)
     if (showDeploy && activeGroup != null) QwdttDeployDialog(activeGroup.id, viewModel) { showDeploy = false }
     if (showAdvancedChain && activeGroup != null) AdvancedChainDialog(
         settings = state.settings,
@@ -609,6 +606,10 @@ private fun AppsScreen(state: AppState, viewModel: MainViewModel) {
                     TextButton(onClick = { viewModel.clearSelectedApps(channel) }, enabled = selectedApps.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                         Text("Убрать все")
                     }
+                    if (filterEnabled && filterMode == AppFilterMode.INCLUDE_SELECTED && selectedApps.isEmpty()) {
+                        Text("Выберите хотя бы одно приложение или отключите сплит-туннелинг.",
+                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
                     Text("Выбрано: ${selectedApps.size}. Каждая кнопка заменяет текущий выбор.", color = SecondaryText, style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -639,7 +640,7 @@ private fun AppsScreen(state: AppState, viewModel: MainViewModel) {
                         Switch(checked = true, onCheckedChange = { viewModel.updateSettings { it.copy(profilesEnabled = false) } })
                     }
                     Text("Приложения без профиля обходят VPN. Назначьте профиль каждому приложению в списке ниже.", color = SecondaryText, style = MaterialTheme.typography.bodySmall)
-                    Text("Создание и редактирование профилей — на главной, кнопка «Профили».", color = SecondaryText, style = MaterialTheme.typography.labelSmall)
+                    Text("Создание и редактирование профилей — в разделе «Настройки» → «Профили».", color = SecondaryText, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -741,19 +742,6 @@ private fun BrandHeader(title: String? = null) {
     Column(Modifier.padding(vertical = 10.dp)) {
         Text("FLOWROUTE", color = Mint, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, letterSpacing = MaterialTheme.typography.labelLarge.letterSpacing * 2)
         if (title != null) Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
-    }
-}
-
-@Composable
-private fun MetricCard(label: String, value: String, icon: ImageVector, modifier: Modifier) {
-    Card(modifier = modifier, shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Panel)) {
-        Column(Modifier.padding(18.dp)) {
-            Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(Mint.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = Mint, modifier = Modifier.size(21.dp))
-            }
-            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, modifier = Modifier.padding(top = 14.dp))
-            Text(label, color = SecondaryText, style = MaterialTheme.typography.bodySmall)
-        }
     }
 }
 

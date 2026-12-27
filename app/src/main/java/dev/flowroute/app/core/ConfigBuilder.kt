@@ -42,7 +42,7 @@ object ConfigBuilder {
                 )
             }.also { require(it.isNotEmpty()) { "Выберите хотя бы один вход для цепочки" } }
         } else emptyList()
-        val candidates = when (state.settings.strategy) {
+        val candidates = if (fallback) activeEnabled else when (state.settings.strategy) {
             BalanceStrategy.MANUAL -> {
                 val selected = activeEnabled.firstOrNull { it.id == state.settings.manualServerId }
                 require(selected != null) { "Выберите сервер для ручного режима" }
@@ -155,6 +155,8 @@ object ConfigBuilder {
                 val parts = profile?.parts.orEmpty()
                 val result: Pair<String?, String?> = if (profile == null || parts.isEmpty()) {
                     "block" to null
+                } else if (FailoverPolicy.profileOnBackup(state, profile)) {
+                    (if (qwdttPort != null) QWDDT_TAG else "block") to null
                 } else if (parts.any { !partAvailable(it) }) {
                     "block" to null
                 } else if (parts.size == 1) {

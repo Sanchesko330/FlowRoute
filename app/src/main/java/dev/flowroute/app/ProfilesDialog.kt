@@ -1,6 +1,7 @@
 package dev.flowroute.app
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,11 +22,11 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.flowroute.app.data.AppSettings
 import dev.flowroute.app.data.ProfilePart
 import dev.flowroute.app.data.ProfilePartType
@@ -146,9 +146,11 @@ fun ProfileEditorDialog(
     onSave: (RoutingProfile) -> Unit,
 ) {
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
-    var parts by remember { mutableStateOf(initial?.parts?.toMutableList() ?: mutableListOf<ProfilePart>()) }
+    var parts by remember { mutableStateOf(initial?.parts.orEmpty()) }
     var addingType by remember { mutableStateOf(false) }
     var tunnelPrivateNetworks by remember { mutableStateOf(initial?.tunnelPrivateNetworks ?: false) }
+    var backup by remember { mutableStateOf(initial?.allowQwdttBackup == true) }
+    val supportsBackup = parts.singleOrNull()?.type in setOf(ProfilePartType.SERVER, ProfilePartType.GROUP)
     val structureError = profileStructureError(parts)
     val valid = name.isNotBlank() && parts.isNotEmpty() && structureError == null
     AlertDialog(
@@ -165,24 +167,15 @@ fun ProfileEditorDialog(
                     "Заворачивать частные и локальные адреса (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 и др.) в маршрут профиля вместо прямого выхода.",
                     tunnelPrivateNetworks,
                 ) { tunnelPrivateNetworks = it }
+                if (supportsBackup) SettingSwitch("Резерв QWDTT",
+                    "В режиме «Авто» разрешить переход на QWDTT активной группы при отказе этого маршрута.",
+                    backup) { backup = it }
                 Text("Цепочка (сверху вниз)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 if (parts.isEmpty()) Text("Добавьте хотя бы одно звено", color = SecondaryText, style = MaterialTheme.typography.bodySmall)
                 else if (structureError != null) Text(structureError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 parts.forEachIndexed { index, part ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("${index + 1}.", Modifier.width(18.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(part.type.title, fontWeight = FontWeight.Medium)
-                            if (part.type != ProfilePartType.QWDTT) PartTargetDropdown(
-                                part = part,
-                                options = when (part.type) {
-                                    ProfilePartType.SERVER -> servers.map { it.id to it.name }
-                                    ProfilePartType.WIREGUARD -> wireguardConfigs.map { it.id to it.name }
-                                    else -> groups.map { it.id to it.name }
-                                },
-                                onPick = { id -> parts = parts.toMutableList().also { list -> list[index] = part.copy(id = id) } },
-                            )
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${index + 1}. ${part.type.title}", fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                         IconButton(
                             onClick = { if (index > 0) parts = parts.toMutableList().also { list -> val moved = list.removeAt(index); list.add(index - 1, moved) } },
                             enabled = index > 0,
@@ -193,20 +186,27 @@ fun ProfileEditorDialog(
                         ) { Icon(Icons.Rounded.ArrowDownward, "Ниже") }
                         IconButton(onClick = { parts = parts.toMutableList().also { it.removeAt(index) } }) { Icon(Icons.Rounded.Close, "Убрать") }
                     }
+                    if (part.type != ProfilePartType.QWDTT) PartTargetDropdown(
+                        part = part,
+                        options = when (part.type) {
+                            ProfilePartType.SERVER -> servers.map { it.id to it.name }
+                            ProfilePartType.WIREGUARD -> wireguardConfigs.map { it.id to it.name }
+                            else -> groups.map { it.id to it.name }
+                        },
+                        onPick = { id -> parts = parts.toMutableList().also { it[index] = part.copy(id = id) } },
+                    )
                 }
-                OutlinedButton(onClick = { addingType = !addingType }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Rounded.Add, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Добавить звено")
-                }
-                if (addingType) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box {
+                    OutlinedButton(onClick = { addingType = true }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Add, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Добавить звено")
+                    }
+                    DropdownMenu(expanded = addingType, onDismissRequest = { addingType = false }) {
                         ProfilePartType.entries.forEach { type ->
-                            FilterChip(
-                                selected = false,
-                                onClick = { parts = parts.toMutableList().apply { add(ProfilePart(type)) }; addingType = false },
-                                label = { Text(type.title, maxLines = 1, fontSize = 10.sp) },
-                                modifier = Modifier.weight(1f),
+                            DropdownMenuItem(
+                                text = { Text(type.title) },
+                                onClick = { parts = parts + ProfilePart(type); addingType = false },
                             )
                         }
                     }
@@ -214,7 +214,7 @@ fun ProfileEditorDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(RoutingProfile(initial?.id ?: UUID.randomUUID().toString(), name.trim(), parts.toList(), tunnelPrivateNetworks = tunnelPrivateNetworks)) }, enabled = valid) {
+            TextButton(onClick = { onSave(RoutingProfile(initial?.id ?: UUID.randomUUID().toString(), name.trim(), parts.toList(), tunnelPrivateNetworks = tunnelPrivateNetworks, allowQwdttBackup = supportsBackup && backup)) }, enabled = valid) {
                 Text("Сохранить")
             }
         },

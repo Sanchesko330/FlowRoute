@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontWeight
@@ -76,11 +77,9 @@ internal fun GroupsScreen(state: AppState, viewModel: MainViewModel) {
                                 SmallGroupAction("По задержке", Icons.Rounded.Sort, Modifier.weight(1f), enabled = nodes.isNotEmpty()) { viewModel.sortGroupByLatency(group.id) }
                             }
                             if (qwdtt != null) {
-                                QwdttCard(qwdtt, group.useQwdttFallback, group.qwdttOnly, busy,
-                                    onToggle = { viewModel.setQwdttFallback(group.id, it) },
-                                    onOnly = { viewModel.setQwdttOnly(group.id, it) },
+                                QwdttCard(qwdtt, group.mode, busy,
+                                    onMode = { viewModel.selectMode(group.id, it) },
                                     onPing = { viewModel.pingQwdtt(qwdtt.id) },
-                                    onForceVless = { viewModel.forceVless(group.id) },
                                     onRemove = { viewModel.removeQwdtt(qwdtt.id) })
                             } else {
                                 Text("Резерв VK не настроен", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -97,7 +96,7 @@ internal fun GroupsScreen(state: AppState, viewModel: MainViewModel) {
                             }
                             if (nodes.isEmpty()) Text("Нет VLESS-серверов", color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
-                            standaloneNodes.forEach { server -> GroupServerCard(server,
+                            standaloneNodes.forEach { server -> GroupServerCard(server, viewModel,
                                 showWeight = state.settings.strategy == BalanceStrategy.LEAST_LOAD,
                                 showCountry = state.settings.strategy == BalanceStrategy.GEOIP,
                                 onToggle = { viewModel.toggleServer(server.id) },
@@ -131,7 +130,7 @@ private fun GroupHeader(group: ServerGroup, nodes: List<ServerNode>, subscriptio
         }
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(group.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val alive = nodes.count { it.available != false && it.enabled }
+            val alive = nodes.count { it.enabled && it.available == true && it.failedChecks == 0 }
             Text("${ruCount(alive, "активен", "активных", "активных")} · ${ruCount(nodes.size, "конфиг", "конфига", "конфигов")} · ${ruCount(subscriptionCount, "подписка", "подписки", "подписок")}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         if (onRefresh != null) IconButton(onClick = onRefresh, enabled = !busy) { Icon(Icons.Rounded.Refresh, "Обновить подписки группы", tint = MaterialTheme.colorScheme.primary) }
@@ -142,13 +141,10 @@ private fun GroupHeader(group: ServerGroup, nodes: List<ServerNode>, subscriptio
 @Composable
 private fun QwdttCard(
     config: QwdttConfig,
-    enabled: Boolean,
-    only: Boolean,
+    mode: ConnectionMode,
     busy: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onOnly: (Boolean) -> Unit,
+    onMode: (ConnectionMode) -> Unit,
     onPing: () -> Unit,
-    onForceVless: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val runtime by QwdttEngine.state.collectAsStateWithLifecycle()
@@ -171,7 +167,8 @@ private fun QwdttCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
                 Box(Modifier.size(9.dp).clip(CircleShape).background(statusColor))
-                Text(if (connected) "Подключено через QWDTT" else if (active) runtime.detail else "QWDTT не подключён",
+                Text(if (connected) "Подключено через QWDTT" else if (active && runtime.status == QwdttStatus.ERROR) "Канал недоступен · см. «Обзор»"
+                    else if (active) runtime.detail else "QWDTT не подключён",
                     color = statusColor, style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 8.dp))
             }
@@ -182,18 +179,11 @@ private fun QwdttCard(
                 else -> "Задержка не измерена"
             }, color = if (config.available == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 17.dp, top = 2.dp))
-            SettingSwitch("Только QWDTT", "Использовать VK без VLESS", only, onOnly)
-            if (!only) SettingSwitch("Резервный канал VK", "Включать, если все VLESS недоступны", enabled, onToggle)
+            ModeSelector(mode, onMode)
             OutlinedButton(onClick = onPing, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Rounded.Speed, null)
                 Spacer(Modifier.width(8.dp))
                 Text(if (busy) "Проверка…" else "Проверить задержку")
-            }
-            Button(onClick = { if (connected || only) onForceVless() else onOnly(true) },
-                enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Rounded.SwapHoriz, null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (connected || only) "Переключиться на VLESS" else "Переключиться на QWDTT")
             }
         }
     }
@@ -224,7 +214,7 @@ private fun SubscriptionCard(subscription: Subscription, nodes: List<ServerNode>
             if (subscription.lastError.isNotBlank()) Text(subscription.lastError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             SettingSwitch("Автообновление", "Проверять изменения подписки", subscription.autoRefresh) { viewModel.toggleSubscription(subscription.id) }
             if (nodes.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                nodes.forEach { server -> GroupServerCard(server, showWeight, showCountry,
+                nodes.forEach { server -> GroupServerCard(server, viewModel, showWeight, showCountry,
                     onToggle = { viewModel.toggleServer(server.id) },
                     onWeight = { viewModel.setServerWeight(server.id, it) },
                     onCountry = { viewModel.setServerCountry(server.id, it) }) }
@@ -234,25 +224,27 @@ private fun SubscriptionCard(subscription: Subscription, nodes: List<ServerNode>
 }
 
 @Composable
-private fun GroupServerCard(server: ServerNode, showWeight: Boolean, showCountry: Boolean,
+private fun GroupServerCard(server: ServerNode, viewModel: MainViewModel, showWeight: Boolean, showCountry: Boolean,
     onToggle: () -> Unit, onWeight: (Int) -> Unit, onCountry: (String) -> Unit) {
     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f))) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val healthy = server.enabled && server.available != false
-                Box(Modifier.size(10.dp).clip(CircleShape).background(if (healthy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant))
+                val checking by dev.flowroute.app.core.FlowRouteVpnService.checking.collectAsStateWithLifecycle()
+                val manual by viewModel.pingTargets.collectAsStateWithLifecycle()
+                val (label, color) = when {
+                    !server.enabled -> "Отключён" to SecondaryText
+                    server.id in checking || server.id in manual -> "Проверяется…" to Color(0xFF86B5FF)
+                    server.available == false -> "Недоступен" to MaterialTheme.colorScheme.error
+                    server.failedChecks > 0 -> "Повторная проверка" to Color(0xFFFFCB79)
+                    server.available == true -> "Работает · ${server.latencyMs ?: "—"} мс" to Mint
+                    else -> "Не проверен" to SecondaryText
+                }
+                Box(Modifier.size(10.dp).clip(CircleShape).background(color))
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(server.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                     Text("${server.host}${if (server.port > 0) ":${server.port}" else ""}", color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val latency = server.latencyMs
-                    Text(when {
-                        server.available == false -> "Недоступен · сбоев: ${server.failedChecks}"
-                        latency == null -> "Задержка не измерена"
-                        latency >= 0 -> "$latency мс"
-                        else -> "Недоступен"
-                    }, color = if (healthy && latency != null && latency >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall)
+                    Text(label, color = color, style = MaterialTheme.typography.labelSmall)
                 }
                 Switch(checked = server.enabled, onCheckedChange = { onToggle() })
             }

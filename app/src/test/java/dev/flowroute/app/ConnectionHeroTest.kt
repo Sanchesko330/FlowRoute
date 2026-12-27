@@ -1,6 +1,7 @@
 package dev.flowroute.app
 
-import dev.flowroute.app.data.VpnStatus
+import dev.flowroute.app.data.*
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,10 +26,33 @@ class ConnectionHeroTest {
         assertEquals("00:00:00", formatElapsed(-5))
     }
 
-    @Test fun channelSwitchRemainsAvailableWhileTrafficIsBlocked() {
-        assertTrue(canSwitchChannel(VpnStatus.CONNECTED))
-        assertTrue(canSwitchChannel(VpnStatus.BLOCKED))
-        assertTrue(canSwitchChannel(VpnStatus.ERROR))
-        assertFalse(canSwitchChannel(VpnStatus.CONNECTING))
+    @Test fun stopRemainsAvailableWithoutServers() {
+        assertTrue(canToggleVpn(VpnStatus.CONNECTED, false))
+        assertTrue(canToggleVpn(VpnStatus.BLOCKED, false))
+        assertFalse(canToggleVpn(VpnStatus.DISCONNECTED, false))
+        assertFalse(canToggleVpn(VpnStatus.CONNECTING, true))
+    }
+
+    @Test fun automaticFallbackCanBeOverriddenWithoutChangingSavedMode() {
+        val group = ServerGroup("g", "Test", useQwdttFallback = true)
+        val active = AppState(groups = listOf(group))
+        val selected = active.copy(groups = listOf(group.copy(channelRevision = 1)))
+        assertFalse(FailoverPolicy.coreRouteKey(active) == FailoverPolicy.coreRouteKey(selected))
+        assertFalse(selected.activeGroup()!!.qwdttOnly)
+    }
+
+    @Test fun failedServersDoNotShowConnectedWithoutWorkingBackup() {
+        val failed = ServerNode("a", groupId = "g", name = "Test", host = "example.org",
+            port = 443, outbound = JsonObject(emptyMap()), available = false)
+        val state = AppState(groups = listOf(ServerGroup("g", "Group")), servers = listOf(failed))
+        assertTrue(FailoverPolicy.noUsableChannel(state, RoutingChannel.VLESS))
+        assertFalse(FailoverPolicy.noUsableChannel(state, RoutingChannel.QWDTT))
+        assertFalse(FailoverPolicy.noUsableChannel(state.copy(servers = listOf(failed.copy(available = true))), RoutingChannel.VLESS))
+    }
+
+    @Test fun sshPinMustMatchTheHostKey() {
+        val pin = "SHA256:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0"
+        assertTrue(dev.flowroute.app.core.matchesHostKey("abc".toByteArray(), pin))
+        assertFalse(dev.flowroute.app.core.matchesHostKey("different".toByteArray(), pin))
     }
 }

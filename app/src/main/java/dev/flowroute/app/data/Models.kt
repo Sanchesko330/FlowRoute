@@ -21,6 +21,8 @@ data class ServerGroup(
     val createdAt: Long = System.currentTimeMillis(),
     val useQwdttFallback: Boolean = false,
     val qwdttOnly: Boolean = false,
+    // Returning from automatic fallback must notify the running service even when qwdttOnly was false.
+    @kotlinx.serialization.Transient val channelRevision: Long = 0,
 )
 
 @Serializable
@@ -54,6 +56,7 @@ data class ServerNode(
     val checkedAt: Long = 0L,
     val weight: Int = 1,
     val exitCountry: String = "",
+    @kotlinx.serialization.Transient val recoveryStreak: Int = 0,
 )
 
 enum class BalanceStrategy(val wireName: String, val title: String) {
@@ -89,6 +92,7 @@ data class RoutingProfile(
     val name: String,
     val parts: List<ProfilePart> = emptyList(),
     val tunnelPrivateNetworks: Boolean = false,
+    val allowQwdttBackup: Boolean = false,
 )
 
 @Serializable
@@ -125,6 +129,20 @@ data class RouteRule(
 )
 
 enum class AppFilterMode { EXCLUDE_SELECTED, INCLUDE_SELECTED }
+enum class ConnectionMode(val title: String) { AUTO("Авто"), VLESS("VLESS"), QWDTT("QWDTT") }
+
+val ServerGroup.mode: ConnectionMode get() = when {
+    qwdttOnly -> ConnectionMode.QWDTT
+    useQwdttFallback -> ConnectionMode.AUTO
+    else -> ConnectionMode.VLESS
+}
+
+fun ServerGroup.withMode(mode: ConnectionMode) = copy(
+    qwdttOnly = mode == ConnectionMode.QWDTT,
+    useQwdttFallback = mode == ConnectionMode.AUTO,
+    channelRevision = channelRevision + 1,
+)
+
 enum class RoutingChannel(val title: String) { VLESS("VLESS"), QWDTT("QWDTT") }
 
 enum class RegionRouteProfile(val title: String) {

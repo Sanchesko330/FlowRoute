@@ -1,169 +1,186 @@
 package dev.flowroute.app
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.*
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import dev.flowroute.app.data.VpnStatus
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.flowroute.app.core.FlowRouteVpnService
+import dev.flowroute.app.data.*
 import java.util.Locale
 import kotlinx.coroutines.delay
 
-private val HeroMint = Color(0xFF77E6B6)
-private val HeroBlue = Color(0xFF79AFFF)
-private val HeroError = Color(0xFFFF9B9B)
+@Composable
+internal fun ModeSelector(mode: ConnectionMode, onSelect: (ConnectionMode) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stack = maxWidth.value / LocalDensity.current.fontScale < 158f
+        val choices: @Composable (Modifier) -> Unit = { buttonModifier ->
+            ConnectionMode.entries.forEach { option ->
+                val current = option == mode
+                TextButton(
+                    onClick = { onSelect(option) },
+                    modifier = buttonModifier.heightIn(min = 48.dp).semantics { selected = current },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 2.dp),
+                    colors = ButtonDefaults.textButtonColors(containerColor = if (current) Mint else Color.Transparent,
+                        contentColor = if (current) Ink else SecondaryText),
+                ) { Text(option.title, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+        val panel = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ink).padding(4.dp)
+        if (stack) Column(panel) { choices(Modifier.fillMaxWidth()) }
+        else Row(panel) { choices(Modifier.weight(1f)) }
+    }
+}
 
 @Composable
 internal fun ConnectionHero(
+    state: AppState,
     status: VpnStatus,
-    activeServers: Int,
-    activeRules: Int,
+    main: RoutingChannel?,
+    qwdtt: QwdttRuntimeState,
+    connectedAt: Long,
     onToggle: () -> Unit,
-    canConnect: Boolean = activeServers > 0,
-    qwdttAvailable: Boolean = false,
-    qwdttActive: Boolean = false,
-    onSwitchChannel: () -> Unit = {},
-    connectedAt: Long = 0L,
+    onSelect: (ConnectionMode) -> Unit,
 ) {
-    val accent by animateColorAsState(
-        targetValue = when (status) {
-            VpnStatus.CONNECTED -> HeroMint
-            VpnStatus.CONNECTING -> HeroBlue
-            VpnStatus.ERROR, VpnStatus.BLOCKED -> HeroError
-            VpnStatus.DISCONNECTED -> HeroMint
-        }, animationSpec = tween(700), label = "accent",
-    )
-    val transition = rememberInfiniteTransition(label = "connection")
-    val pulse by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), "pulse")
-    val rotation by transition.animateFloat(0f, 360f, infiniteRepeatable(tween(if (status == VpnStatus.CONNECTING) 2200 else 9000, easing = LinearEasing)), "rotation")
-    val ringWidth by animateFloatAsState(if (status == VpnStatus.CONNECTED) 1.06f else 1f, tween(900), label = "ring")
-    val elapsedSeconds by produceState(
-        initialValue = if (status == VpnStatus.CONNECTED && connectedAt > 0L) ((System.currentTimeMillis() - connectedAt) / 1000L).coerceAtLeast(0L) else 0L,
-        key1 = status, key2 = connectedAt,
-    ) {
-        if (status == VpnStatus.CONNECTED && connectedAt > 0L) {
-            while (true) {
-                value = ((System.currentTimeMillis() - connectedAt) / 1000L).coerceAtLeast(0L)
-                delay(1000L)
-            }
-        } else value = 0L
+    val group = state.activeGroup()
+    val mode = group?.mode ?: ConnectionMode.VLESS
+    val hasBackup = group != null && state.qwdttConfigs.any { it.groupId == group.id }
+    val servers = FailoverPolicy.monitoredServers(state)
+    val connected = status == VpnStatus.CONNECTED
+    val profiles = state.settings.profilesEnabled
+    val canConnect = if (mode == ConnectionMode.QWDTT) hasBackup else profiles ||
+        state.activeServers().any { it.enabled } || state.settings.regionProfile == RegionRouteProfile.ALL_DIRECT
+    val offline = connected && (FailoverPolicy.noUsableChannel(state, main) ||
+        (main == RoutingChannel.QWDTT && qwdtt.status != QwdttStatus.CONNECTED))
+    val retrying = connected && main == RoutingChannel.VLESS && !profiles && !offline &&
+        servers.isNotEmpty() && servers.all { it.failedChecks > 0 }
+    val accent = when {
+        retrying -> Color(0xFFFFCB79)
+        offline || status == VpnStatus.ERROR || status == VpnStatus.BLOCKED -> Color(0xFFFF9999)
+        status == VpnStatus.CONNECTING -> Color(0xFF86B5FF)
+        else -> Mint
     }
-    Card(
-        shape = RoundedCornerShape(32.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF141A22)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Box(Modifier.background(Brush.radialGradient(listOf(accent.copy(alpha = .105f), Color.Transparent)))) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(166.dp), contentAlignment = Alignment.Center) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        drawCircle(accent.copy(alpha = .035f + pulse * .035f), radius = size.minDimension * .48f * ringWidth)
-                        rotate(rotation) {
-                            drawArc(accent.copy(alpha = .22f + pulse * .2f), 18f, if (status == VpnStatus.CONNECTING) 105f else 58f,
-                                false, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
-                        }
-                        rotate(-rotation * .65f) {
-                            drawArc(accent.copy(alpha = .12f), 185f, if (status == VpnStatus.CONNECTING) 72f else 40f,
-                                false, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
-                        }
+    val title = when (status) {
+        VpnStatus.DISCONNECTED -> if (canConnect) "Готов к подключению" else "Нужна настройка"
+        VpnStatus.CONNECTING -> "Подключение…"
+        VpnStatus.BLOCKED -> "Трафик заблокирован"
+        VpnStatus.ERROR -> "Ошибка подключения"
+        VpnStatus.CONNECTED -> when {
+            offline -> "Нет связи"
+            retrying -> "Проверяем связь"
+            main == null -> "Смена канала…"
+            profiles -> "Профили активны"
+            main == RoutingChannel.QWDTT && mode == ConnectionMode.AUTO -> "Резерв · QWDTT"
+            else -> "Подключено · ${main.title}"
+        }
+    }
+    val elapsed by produceState(0L, connectedAt, connected) {
+        while (connected && connectedAt > 0) {
+            value = (System.currentTimeMillis() - connectedAt) / 1000
+            delay(1000)
+        }
+    }
+    val subtitle = when {
+        !canConnect -> "Добавьте сервер в разделе «Группы»"
+        qwdtt.status in setOf(QwdttStatus.CHECKING_DNS, QwdttStatus.CHECKING_VK, QwdttStatus.STARTING) -> "Подключаем QWDTT…"
+        qwdtt.status == QwdttStatus.ERROR -> qwdtt.detail
+        retrying -> "Повторная проверка VLESS"
+        profiles -> "Для приложений действуют маршруты профилей"
+        mode == ConnectionMode.AUTO && main == RoutingChannel.QWDTT -> "Проверяем восстановление VLESS"
+        mode == ConnectionMode.AUTO -> "VLESS с резервом QWDTT"
+        mode == ConnectionMode.VLESS -> "Только VLESS"
+        else -> "Только QWDTT"
+    }
+    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = Panel)) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (group != null) ModeSelector(mode, onSelect)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stacked = maxWidth.value / LocalDensity.current.fontScale < 310f
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(title, style = if (stacked) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold)
+                        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                        if (connected && stacked) Text(formatElapsed(elapsed), color = accent)
                     }
-                    Box(
-                        Modifier.size((92 + pulse * 5).dp).clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(accent, accent.copy(alpha = .76f))))
-                            .clickable(enabled = canConnect && status != VpnStatus.CONNECTING, onClick = onToggle),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.PowerSettingsNew, "Включить или выключить VPN", Modifier.size(38.dp).scale(1f + pulse * .035f), tint = Color(0xFF0B0F14))
-                    }
+                    if (connected && !stacked) Text(formatElapsed(elapsed), color = accent, fontWeight = FontWeight.Medium)
                 }
-                Spacer(Modifier.height(14.dp))
-                AnimatedContent(
-                    targetState = status,
-                    transitionSpec = {
-                        (slideInVertically(tween(420)) { it / 2 } + fadeIn(tween(420))) togetherWith
-                            (slideOutVertically(tween(300)) { -it / 3 } + fadeOut(tween(220)))
-                    }, label = "status",
-                ) { current ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(when (current) {
-                            VpnStatus.DISCONNECTED -> "Готов к подключению"
-                            VpnStatus.CONNECTING -> "Устанавливаем маршруты"
-                            VpnStatus.CONNECTED -> "Вы подключены"
-                            VpnStatus.ERROR -> "Не удалось подключиться"
-                            VpnStatus.BLOCKED -> "Трафик VPN заблокирован"
-                        }, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                        if (current == VpnStatus.CONNECTED) {
-                            Text("${dev.flowroute.app.data.ruCount(activeServers, "сервер", "сервера", "серверов")} · ${dev.flowroute.app.data.ruCount(activeRules, "правило", "правила", "правил")}", color = Color(0xFF94A1B2), style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
-                            if (connectedAt > 0L) {
-                                Text(formatElapsed(elapsedSeconds), color = accent, style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
-                            }
-                        }
-                    }
-                }
-                if (status == VpnStatus.CONNECTING) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth(.7f).padding(top = 20.dp).height(3.dp).clip(CircleShape),
-                        color = accent, trackColor = accent.copy(alpha = .12f))
-                }
-                Button(
-                    onClick = onToggle,
-                    enabled = canConnect && status != VpnStatus.CONNECTING,
-                    modifier = Modifier.fillMaxWidth().padding(top = 24.dp).height(56.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0B0F14)),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 0.dp),
-                ) {
-                    AnimatedContent(if (status == VpnStatus.CONNECTED || status == VpnStatus.BLOCKED) "Отключить" else if (status == VpnStatus.CONNECTING) "Подключение…" else "Подключить", label = "button") {
-                        Text(it, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                    }
-                }
-                if (qwdttAvailable) OutlinedButton(
-                    onClick = onSwitchChannel,
-                    enabled = canSwitchChannel(status),
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(50.dp),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Icon(Icons.Rounded.SwapHoriz, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (qwdttActive) "Переключиться на VLESS" else "Переключиться на QWDTT")
-                }
-                if (!canConnect) Text("Добавьте и включите хотя бы один сервер", color = Color(0xFF94A1B2),
-                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 12.dp))
+            }
+            Button(onClick = onToggle, enabled = canToggleVpn(status, canConnect),
+                shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Ink)) {
+                if (status == VpnStatus.CONNECTING) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Rounded.PowerSettingsNew, null)
+                Spacer(Modifier.width(8.dp))
+                Text(when (status) {
+                    VpnStatus.CONNECTED, VpnStatus.BLOCKED -> "Отключить"
+                    VpnStatus.CONNECTING -> "Подключение…"
+                    else -> "Подключить"
+                }, fontWeight = FontWeight.Bold)
+            }
+            val speeds by FlowRouteVpnService.speeds.collectAsStateWithLifecycle()
+            val latency by FlowRouteVpnService.qwdttLatency.collectAsStateWithLifecycle()
+            val vless = servers.filter { it.available == true && it.failedChecks == 0 }
+            val delayMs = if (main == RoutingChannel.QWDTT) latency else vless.mapNotNull { it.latencyMs }.minOrNull()
+            val largeText = LocalDensity.current.fontScale > 1.2f
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Stat("↓ Приём", if (connected) formatBytes(speeds.values.sumOf { it.downlink }) + "/с" else "—")
+                Stat("↑ Отдача", if (connected) formatBytes(speeds.values.sumOf { it.uplink }) + "/с" else "—")
+            }
+            HorizontalDivider(color = PanelLight)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Stat(if (largeText) "VLESS" else "VLESS · доступны", if (mode == ConnectionMode.QWDTT || servers.isEmpty() || servers.all { it.available == null }) "—" else "${vless.size} из ${servers.size}")
+                Stat(if (largeText) "Задержка" else if (main == RoutingChannel.QWDTT) "Задержка QWDTT" else "Мин. задержка VLESS",
+                    if (connected && delayMs != null && !offline) "$delayMs мс" else "—")
             }
         }
     }
 }
 
-internal fun canSwitchChannel(status: VpnStatus): Boolean = status != VpnStatus.CONNECTING
+@Composable
+private fun RowScope.Stat(label: String, value: String) {
+    Column(Modifier.weight(1f)) {
+        Text(label, color = SecondaryText, style = MaterialTheme.typography.bodySmall)
+        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+internal fun SwitchHistory() {
+    val events by FlowRouteVpnService.switches.collectAsStateWithLifecycle()
+    if (events.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Panel)) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("История переключений", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            events.asReversed().take(if (expanded) events.size else 3).forEach {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(it.take(8), color = Mint, style = MaterialTheme.typography.bodySmall)
+                    Text(it.drop(10), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (events.size > 3) TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "Свернуть" else "Все события (${events.size})")
+            }
+        }
+    }
+}
+
+internal fun canToggleVpn(status: VpnStatus, canConnect: Boolean): Boolean =
+    status == VpnStatus.CONNECTED || status == VpnStatus.BLOCKED || (canConnect && status != VpnStatus.CONNECTING)
 
 internal fun formatElapsed(totalSeconds: Long): String {
     val s = totalSeconds.coerceAtLeast(0L)

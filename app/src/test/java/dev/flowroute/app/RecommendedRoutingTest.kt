@@ -41,4 +41,11 @@ class RecommendedRoutingTest {
             "ru.gosuslugi.goskey",
         ), settings.qwdttSelectedApps)
     }
+
+    @Test fun noRecommendedAppsLeavesRegionalRulesWithoutEmptyAllowList() {
+        val settings = RecommendedRouting.settings(emptyList())
+        assertEquals(RegionRouteProfile.BLOCKED_VPN, settings.regionProfile)
+        assertEquals(false, settings.appFilterEnabled)
+        assertTrue(settings.selectedApps.isEmpty())
+    }
 }

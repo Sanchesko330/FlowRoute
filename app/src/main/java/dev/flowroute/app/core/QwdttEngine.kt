@@ -19,6 +19,18 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal class QwdttAccessDenied(message: String) : IllegalStateException(message)
+
+internal fun qwdttDenial(line: String): String? {
+    if (!line.contains("FATAL_AUTH:")) return null
+    return when {
+        "привязан к другому устройству" in line -> "QWDTT: пароль привязан к другому устройству"
+        "срок действия пароля истёк" in line -> "QWDTT: срок действия пароля истёк"
+        "неверный пароль подключения" in line -> "QWDTT: неверный пароль"
+        else -> "QWDTT: сервер отказал в доступе"
+    }
+}
+
 object QwdttEngine {
     private const val SOCKS_PORT = 49500
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -95,10 +107,15 @@ object QwdttEngine {
                                 clean.contains("VK", true) && !ready.isCompleted -> updateStarting("Подключение к VK", config.id)
                                 clean.contains("WRAP", true) && !ready.isCompleted -> updateStarting("Установка защищённого канала", config.id)
                             }
+                            val denial = qwdttDenial(clean)
+                            if (denial != null && !ready.isCompleted) {
+                                ready.completeExceptionally(QwdttAccessDenied(denial))
+                                return@forEach
+                            }
                             if (isErrorLine(clean)) {
                                 log("QWDTT: $clean")
-                                onError(IllegalStateException(clean))
-                                if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException(clean))
+                                // Workers retry independently. A log message is not a process failure.
+                                if (ready.isCompleted) onError(IllegalStateException(clean))
                             }
                         }
                     }
@@ -118,11 +135,18 @@ object QwdttEngine {
             return Result.success(SOCKS_PORT)
         } catch (error: Throwable) {
             if (startGeneration == generation) {
+                generation++
                 activeSocksPort = null
                 stopProcess()
-                mutableState.value = QwdttRuntimeState(QwdttStatus.ERROR, error.message ?: "Ошибка QWDTT", config.id)
+                if (error is kotlinx.coroutines.CancellationException) {
+                    mutableState.value = QwdttRuntimeState()
+                    throw error
+                }
+                val detail = if (error is QwdttAccessDenied) error.message.orEmpty() else "Канал QWDTT недоступен"
+                mutableState.value = QwdttRuntimeState(QwdttStatus.ERROR, detail, config.id)
                 onError(error)
             }
+            if (error is kotlinx.coroutines.CancellationException) throw error
             return Result.failure(error)
         } finally {
             starting = false
@@ -166,21 +190,12 @@ object QwdttEngine {
         }
     }
 
-    suspend fun isResponsive(): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", SOCKS_PORT))
-            val connection = java.net.URI("https://cp.cloudflare.com/").toURL().openConnection(proxy) as java.net.HttpURLConnection
-            connection.connectTimeout = 7_000
-            connection.readTimeout = 7_000
-            try {
-                val code = connection.responseCode
-                runCatching { connection.inputStream.close() }
-                code in 200..499
-            } finally {
-                connection.disconnect()
-            }
-        }.getOrDefault(false)
+    suspend fun measureLatency(): Int = withContext(Dispatchers.IO) {
+        val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", SOCKS_PORT))
+        ChannelProbe.measure(proxy)
     }
+
+    suspend fun isResponsive(): Boolean = measureLatency() >= 0
 
     fun stop() {
         generation++
