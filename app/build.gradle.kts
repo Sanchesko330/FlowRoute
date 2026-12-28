@@ -23,8 +23,8 @@ android {
         applicationId = "dev.flowroute.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 49
-        versionName = "1.5.15"
+        versionCode = 50
+        versionName = "1.5.16"
         buildConfigField("String", "GITHUB_REPOSITORY", "\"Sanchesko330/FlowRoute\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

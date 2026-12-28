@@ -546,8 +546,25 @@ class ConfigBuilderTest {
             mapOf("com.example.app" to 10123), qwdttPort = 49500,
         )
         val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
-        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        val profileRule = rules.last { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
         assertEquals(ConfigBuilder.QWDDT_TAG, profileRule.getValue("outboundTag").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `profile qwdtt rejects QUIC before app catch all`() {
+        val config = ConfigBuilder.build(
+            profileState(listOf(ProfilePart(ProfilePartType.QWDTT))), 1,
+            mapOf("com.example.app" to 10123), qwdttPort = 49500,
+        )
+        val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
+        val appRules = rules.filter { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        val quic = appRules.single {
+            it["port"]?.jsonPrimitive?.content == "443" && it["network"]?.jsonPrimitive?.content == "udp"
+        }
+        val proxy = appRules.single { it["port"] == null }
+        assertEquals("block", quic.getValue("outboundTag").jsonPrimitive.content)
+        assertEquals(ConfigBuilder.QWDDT_TAG, proxy.getValue("outboundTag").jsonPrimitive.content)
+        assertTrue(rules.indexOf(quic) < rules.indexOf(proxy))
     }
 
     @Test
@@ -593,7 +610,7 @@ class ConfigBuilderTest {
         assertEquals("b.example.com",
             w3.getValue("settings").jsonObject.getValue("vnext").jsonArray.single().jsonObject.getValue("address").jsonPrimitive.content)
         val rules = config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
-        val profileRule = rules.single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        val profileRule = rules.last { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
         assertEquals("prof-p1-3", profileRule.getValue("outboundTag").jsonPrimitive.content)
     }
 
@@ -650,7 +667,7 @@ class ConfigBuilderTest {
                 settings = state.settings.copy(profiles = state.settings.profiles.map { it.copy(allowQwdttBackup = allow) }))
             val config = ConfigBuilder.build(snapshot, 1, mapOf("com.example.app" to 10123), qwdttPort = port)
             return config.getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
-                .single { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+                .last { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
                 .getValue("outboundTag").jsonPrimitive.content
         }
         assertEquals(ConfigBuilder.QWDDT_TAG, target(ConnectionMode.AUTO, true, 49500))
@@ -961,7 +978,7 @@ class ConfigBuilderTest {
         val state = profileState(listOf(ProfilePart(ProfilePartType.QWDTT))).copy(routes = listOf(direct))
         val rules = ConfigBuilder.build(state, 1, mapOf("com.example.app" to 10123), qwdttPort = 49500)
             .getValue("routing").jsonObject.getValue("rules").jsonArray.map { it.jsonObject }
-        val profile = rules.indexOfFirst { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
+        val profile = rules.indexOfLast { it["process"]?.jsonArray?.contains(JsonPrimitive("10123")) == true }
         val global = rules.indexOfFirst { it["domain"]?.jsonArray?.contains(JsonPrimitive("domain:youtube.com")) == true }
         assertTrue(profile in 0 until global)
         assertEquals(ConfigBuilder.QWDDT_TAG, rules[profile].getValue("outboundTag").jsonPrimitive.content)

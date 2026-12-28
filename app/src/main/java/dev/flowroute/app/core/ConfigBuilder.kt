@@ -214,8 +214,14 @@ object ConfigBuilder {
                 if (profileId.isBlank()) return@forEach
                 val uid = processUids[packageName] ?: return@forEach
                 val (outTag, balTag) = resolveTarget(profileId)
-                profileAppRules.add(rule(outbound = outTag, balancer = balTag, process = listOf(uid.toString())))
                 val profile = state.settings.profiles.firstOrNull { it.id == profileId }
+                val usesQwdtt = outTag != "block" && (outTag == QWDDT_TAG || profile?.parts?.firstOrNull()?.type == ProfilePartType.QWDTT)
+                if (usesQwdtt) {
+                    // Как и в основном QWDTT-режиме, не даём YouTube и другим HTTP/3-клиентам
+                    // зависнуть на QUIC: UDP/443 отклоняется до общего правила профиля, TCP идёт в туннель.
+                    profileAppRules.add(rule(outbound = "block", process = listOf(uid.toString()), port = "443", network = "udp"))
+                }
+                profileAppRules.add(rule(outbound = outTag, balancer = balTag, process = listOf(uid.toString())))
                 if (profile?.tunnelPrivateNetworks == true) {
                     profilePrivateRules.add(rule(outbound = outTag, balancer = balTag, process = listOf(uid.toString()), ip = PRIVATE_NETWORKS))
                 }
